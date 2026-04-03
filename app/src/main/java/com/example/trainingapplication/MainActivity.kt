@@ -1,0 +1,159 @@
+package com.example.trainingapplication
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import com.example.trainingapplication.domain.model.Game
+import com.example.trainingapplication.presentation.gameselection.GameSelectionScreen
+import com.example.trainingapplication.presentation.overlaysettings.OverlaySettingsScreen
+import com.example.trainingapplication.presentation.settings.SettingsScreen
+import com.example.trainingapplication.presentation.streaming.StreamingScreen
+import com.example.trainingapplication.ui.theme.FloorballStreamerTheme
+import dagger.hilt.android.AndroidEntryPoint
+
+private val REQUIRED_PERMISSIONS = arrayOf(
+    Manifest.permission.CAMERA,
+    Manifest.permission.RECORD_AUDIO
+)
+
+@AndroidEntryPoint
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            FloorballStreamerTheme {
+                PermissionGate {
+                    FloorballStreamerNavigation()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionGate(content: @Composable () -> Unit) {
+    val context = LocalContext.current
+
+    fun allGranted() = REQUIRED_PERMISSIONS.all {
+        ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+    }
+
+    var permissionsGranted by remember { mutableStateOf(allGranted()) }
+
+    val launcher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        permissionsGranted = results.values.all { it }
+    }
+
+    LaunchedEffect(Unit) {
+        if (!permissionsGranted) launcher.launch(REQUIRED_PERMISSIONS)
+    }
+
+    if (permissionsGranted) {
+        content()
+    } else {
+        PermissionDeniedScreen(onRetry = { launcher.launch(REQUIRED_PERMISSIONS) })
+    }
+}
+
+@Composable
+private fun PermissionDeniedScreen(onRetry: () -> Unit) {
+    Surface(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(32.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = "Camera & Microphone Required",
+                style = MaterialTheme.typography.headlineSmall,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = "Floorball Streamer needs camera and microphone access to broadcast games.",
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(24.dp))
+            Button(onClick = onRetry) {
+                Text("Grant Permissions")
+            }
+        }
+    }
+}
+
+private object Routes {
+    const val GAME_SELECTION = "game_selection"
+    const val STREAMING = "streaming"
+    const val OVERLAY_SETTINGS = "overlay_settings"
+    const val SETTINGS = "settings"
+}
+
+@Composable
+private fun FloorballStreamerNavigation() {
+    val navController = rememberNavController()
+    var selectedGame by remember { mutableStateOf<Game?>(null) }
+
+    NavHost(navController = navController, startDestination = Routes.GAME_SELECTION) {
+        composable(Routes.GAME_SELECTION) {
+            GameSelectionScreen(
+                onGameSelected = { game ->
+                    selectedGame = game
+                    navController.navigate(Routes.STREAMING)
+                },
+                onNavigateToSettings = { navController.navigate(Routes.SETTINGS) }
+            )
+        }
+        composable(Routes.STREAMING) {
+            selectedGame?.let { game ->
+                StreamingScreen(
+                    game = game,
+                    onNavigateBack = { navController.popBackStack() },
+                    onNavigateToOverlaySettings = { navController.navigate(Routes.OVERLAY_SETTINGS) }
+                )
+            }
+        }
+        composable(Routes.OVERLAY_SETTINGS) {
+            OverlaySettingsScreen(onNavigateBack = { navController.popBackStack() })
+        }
+        composable(Routes.SETTINGS) {
+            SettingsScreen(onNavigateBack = { navController.popBackStack() })
+        }
+    }
+}

@@ -1,0 +1,7 @@
+<resources>
+    <!-- Dark mode variant — Compose handles its own dark theme via FloorballStreamerTheme. -->
+    <style name="Theme.TrainingApplication" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

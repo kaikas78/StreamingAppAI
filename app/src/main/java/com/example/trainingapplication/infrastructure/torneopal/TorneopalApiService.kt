@@ -1,0 +1,19 @@
+package com.example.trainingapplication.infrastructure.torneopal
+
+import com.example.trainingapplication.infrastructure.torneopal.dto.GameDto
+import com.example.trainingapplication.infrastructure.torneopal.dto.GamesResponse
+import com.example.trainingapplication.infrastructure.torneopal.dto.ScoreDto
+import retrofit2.http.GET
+import retrofit2.http.Path
+import retrofit2.http.Query
+
+interface TorneopalApiService {
+    @GET("games")
+    suspend fun getGames(@Query("date") date: String): GamesResponse
+
+    @GET("games/{gameId}")
+    suspend fun getGameDetail(@Path("gameId") gameId: String): GameDto
+
+    @GET("games/{gameId}/score")
+    suspend fun getLiveScore(@Path("gameId") gameId: String): ScoreDto
+}
