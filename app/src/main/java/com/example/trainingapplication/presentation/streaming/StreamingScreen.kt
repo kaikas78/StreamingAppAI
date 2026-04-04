@@ -1,7 +1,11 @@
 package com.example.trainingapplication.presentation.streaming
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -57,7 +61,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
@@ -74,6 +80,11 @@ import com.example.trainingapplication.domain.model.StreamStatus
 import com.example.trainingapplication.presentation.settings.parseHexColor
 import kotlin.math.roundToInt
 
+private val STREAMING_PERMISSIONS = arrayOf(
+    Manifest.permission.CAMERA,
+    Manifest.permission.RECORD_AUDIO,
+)
+
 @Composable
 fun StreamingScreen(
     game: Game,
@@ -83,6 +94,45 @@ fun StreamingScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
+
+    // ── Runtime permission handling ────────────────────────────────────────
+    // CAMERA + RECORD_AUDIO are "dangerous" permissions on Android 6+ and must
+    // be requested at runtime; the manifest declaration alone is not enough.
+    fun hasPermissions() = STREAMING_PERMISSIONS.all {
+        ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+    }
+    var permissionsGranted by remember { mutableStateOf(hasPermissions()) }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        permissionsGranted = result.values.all { it }
+    }
+    LaunchedEffect(Unit) {
+        if (!permissionsGranted) permissionLauncher.launch(STREAMING_PERMISSIONS)
+    }
+
+    // ── Gate: show a message while permissions are not yet granted ────────
+    if (!permissionsGranted) {
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.padding(32.dp)
+            ) {
+                Text("Camera & microphone permissions are required to stream.",
+                    color = Color.White, textAlign = TextAlign.Center)
+                Button(onClick = { permissionLauncher.launch(STREAMING_PERMISSIONS) }) {
+                    Text("Grant permissions")
+                }
+                Button(onClick = onNavigateBack,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.DarkGray)) {
+                    Text("Go back")
+                }
+            }
+        }
+        return
+    }
 
     LaunchedEffect(game) { viewModel.setGame(game) }
 

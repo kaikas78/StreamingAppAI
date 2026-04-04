@@ -39,7 +39,9 @@ class StartStreamUseCaseImpl @Inject constructor(
                 )
             )
         } catch (e: Exception) {
-            videoEncoderPort.stop()
+            // Use runCatching so that a secondary exception from stop() (e.g. codec
+            // was never started) does not shadow the original error or crash the app.
+            runCatching { videoEncoderPort.stop() }
             Result.failure(e)
         }
     }

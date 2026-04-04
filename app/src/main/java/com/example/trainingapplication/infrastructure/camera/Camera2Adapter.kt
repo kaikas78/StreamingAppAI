@@ -74,11 +74,23 @@ class Camera2Adapter @Inject constructor(
         cameraDevice = null
     }
 
-    private fun getBackCameraId(): String? =
-        cameraManager.cameraIdList.firstOrNull { id ->
+    /**
+     * Returns a usable camera ID:
+     *  1. Back-facing (preferred for streaming)
+     *  2. Front-facing (common on Android emulators that only expose a virtual front camera)
+     *  3. Any available camera as a last resort
+     *  Returns null if no cameras exist or the camera list cannot be read.
+     */
+    private fun getBackCameraId(): String? {
+        val ids = try { cameraManager.cameraIdList } catch (_: Exception) { return null }
+        return ids.firstOrNull { id ->
             cameraManager.getCameraCharacteristics(id)
                 .get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
-        }
+        } ?: ids.firstOrNull { id ->
+            cameraManager.getCameraCharacteristics(id)
+                .get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
+        } ?: ids.firstOrNull()
+    }
 
     private fun getCameraResolutions(): List<VideoResolution> {
         val cameraId = getBackCameraId() ?: return emptyList()
