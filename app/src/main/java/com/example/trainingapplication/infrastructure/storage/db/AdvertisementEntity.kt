@@ -7,7 +7,7 @@ import androidx.room.PrimaryKey
 data class AdvertisementEntity(
     @PrimaryKey val id: String,
     val name: String,
-    val localImagePath: String,
+    val imageUrl: String,
     val durationSeconds: Int,
     val order: Int
 )

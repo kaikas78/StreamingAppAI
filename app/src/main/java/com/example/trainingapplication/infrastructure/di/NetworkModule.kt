@@ -20,7 +20,7 @@ import javax.inject.Singleton
 @InstallIn(SingletonComponent::class)
 object NetworkModule {
 
-    private const val TORNEOPAL_BASE_URL = "https://www.torneopal.fi/taso/rest/"
+    private const val TORNEOPAL_BASE_URL = "https://salibandy-api.torneopal.fi/taso/rest/"
 
     @Provides
     @Singleton

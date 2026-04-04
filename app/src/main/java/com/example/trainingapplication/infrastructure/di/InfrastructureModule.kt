@@ -40,7 +40,9 @@ object InfrastructureModule {
     @Provides
     @Singleton
     fun provideAppDatabase(@ApplicationContext context: Context): AppDatabase =
-        Room.databaseBuilder(context, AppDatabase::class.java, "floorball_streamer.db").build()
+        Room.databaseBuilder(context, AppDatabase::class.java, "floorball_streamer.db")
+            .fallbackToDestructiveMigration()
+            .build()
 
     @Provides
     fun provideAdvertisementDao(db: AppDatabase): AdvertisementDao = db.advertisementDao()

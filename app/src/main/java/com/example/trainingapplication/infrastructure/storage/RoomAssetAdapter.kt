@@ -22,7 +22,7 @@ class RoomAssetAdapter @Inject constructor(
     private fun Advertisement.toEntity() = AdvertisementEntity(
         id = id,
         name = name,
-        localImagePath = localImagePath,
+        imageUrl = imageUrl,
         durationSeconds = durationSeconds,
         order = order
     )
@@ -30,7 +30,7 @@ class RoomAssetAdapter @Inject constructor(
     private fun AdvertisementEntity.toDomain() = Advertisement(
         id = id,
         name = name,
-        localImagePath = localImagePath,
+        imageUrl = imageUrl,
         durationSeconds = durationSeconds,
         order = order
     )

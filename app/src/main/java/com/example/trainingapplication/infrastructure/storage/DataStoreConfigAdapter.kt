@@ -17,12 +17,22 @@ class DataStoreConfigAdapter @Inject constructor(
 ) : ConfigurationPort {
 
     private object Keys {
-        val YOUTUBE_STREAM_KEY = stringPreferencesKey("youtube_stream_key")
-        val TORNEOPAL_API_KEY = stringPreferencesKey("torneopal_api_key")
-        val SCOREBOARD_ENABLED = booleanPreferencesKey("scoreboard_enabled")
-        val SCOREBOARD_POSITION = stringPreferencesKey("scoreboard_position")
-        val ADS_ENABLED = booleanPreferencesKey("ads_enabled")
-        val AD_ROTATION_INTERVAL = intPreferencesKey("ad_rotation_interval")
+        val YOUTUBE_STREAM_KEY      = stringPreferencesKey("youtube_stream_key")
+        val TORNEOPAL_API_KEY       = stringPreferencesKey("torneopal_api_key")
+        val TORNEOPAL_ENABLED       = booleanPreferencesKey("torneopal_enabled")
+        val SCOREBOARD_ENABLED      = booleanPreferencesKey("scoreboard_enabled")
+        val SCOREBOARD_POSITION     = stringPreferencesKey("scoreboard_position")
+        val ADS_ENABLED             = booleanPreferencesKey("ads_enabled")
+        val AD_ROTATION_INTERVAL    = intPreferencesKey("ad_rotation_interval")
+        // Scoreboard appearance
+        val HOME_LOGO_URL           = stringPreferencesKey("home_logo_url")
+        val AWAY_LOGO_URL           = stringPreferencesKey("away_logo_url")
+        val SCOREBOARD_BG_COLOR     = stringPreferencesKey("scoreboard_bg_color")
+        val SCOREBOARD_TEXT_COLOR   = stringPreferencesKey("scoreboard_text_color")
+        // Goal notification banner
+        val GOAL_NOTIFICATION_ENABLED = booleanPreferencesKey("goal_notification_enabled")
+        val GOAL_BANNER_BG_COLOR      = stringPreferencesKey("goal_banner_bg_color")
+        val GOAL_BANNER_TEXT_COLOR    = stringPreferencesKey("goal_banner_text_color")
     }
 
     override suspend fun getDefaultOverlayConfig(): OverlayConfig {
@@ -58,5 +68,66 @@ class DataStoreConfigAdapter @Inject constructor(
 
     override suspend fun saveTorneopalApiKey(key: String) {
         dataStore.edit { prefs -> prefs[Keys.TORNEOPAL_API_KEY] = key }
+    }
+
+    // Default true so existing installs keep working unchanged
+    override suspend fun isTorneopalEnabled(): Boolean =
+        dataStore.data.first()[Keys.TORNEOPAL_ENABLED] ?: true
+
+    override suspend fun setTorneopalEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[Keys.TORNEOPAL_ENABLED] = enabled }
+    }
+
+    // ── Scoreboard appearance ─────────────────────────────────────────────
+
+    override suspend fun getHomeTeamLogoUrl(): String =
+        dataStore.data.first()[Keys.HOME_LOGO_URL] ?: ""
+
+    override suspend fun saveHomeTeamLogoUrl(url: String) {
+        dataStore.edit { prefs -> prefs[Keys.HOME_LOGO_URL] = url }
+    }
+
+    override suspend fun getAwayTeamLogoUrl(): String =
+        dataStore.data.first()[Keys.AWAY_LOGO_URL] ?: ""
+
+    override suspend fun saveAwayTeamLogoUrl(url: String) {
+        dataStore.edit { prefs -> prefs[Keys.AWAY_LOGO_URL] = url }
+    }
+
+    override suspend fun getScoreboardBgColor(): String =
+        dataStore.data.first()[Keys.SCOREBOARD_BG_COLOR] ?: "#CC000000"
+
+    override suspend fun saveScoreboardBgColor(color: String) {
+        dataStore.edit { prefs -> prefs[Keys.SCOREBOARD_BG_COLOR] = color }
+    }
+
+    override suspend fun getScoreboardTextColor(): String =
+        dataStore.data.first()[Keys.SCOREBOARD_TEXT_COLOR] ?: "#FFFFFFFF"
+
+    override suspend fun saveScoreboardTextColor(color: String) {
+        dataStore.edit { prefs -> prefs[Keys.SCOREBOARD_TEXT_COLOR] = color }
+    }
+
+    // ── Goal notification banner ──────────────────────────────────────────
+
+    override suspend fun isGoalNotificationEnabled(): Boolean =
+        dataStore.data.first()[Keys.GOAL_NOTIFICATION_ENABLED] ?: true
+
+    override suspend fun setGoalNotificationEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[Keys.GOAL_NOTIFICATION_ENABLED] = enabled }
+    }
+
+    override suspend fun getGoalBannerBgColor(): String =
+        dataStore.data.first()[Keys.GOAL_BANNER_BG_COLOR] ?: "#CC000000"
+
+    override suspend fun saveGoalBannerBgColor(color: String) {
+        dataStore.edit { prefs -> prefs[Keys.GOAL_BANNER_BG_COLOR] = color }
+    }
+
+    override suspend fun getGoalBannerTextColor(): String =
+        dataStore.data.first()[Keys.GOAL_BANNER_TEXT_COLOR] ?: "#FFFFFFFF"
+
+    override suspend fun saveGoalBannerTextColor(color: String) {
+        dataStore.edit { prefs -> prefs[Keys.GOAL_BANNER_TEXT_COLOR] = color }
     }
 }

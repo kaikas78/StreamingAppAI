@@ -2,6 +2,7 @@ package com.example.trainingapplication.infrastructure.torneopal
 
 import com.example.trainingapplication.infrastructure.torneopal.dto.GameDto
 import com.example.trainingapplication.infrastructure.torneopal.dto.GamesResponse
+import com.example.trainingapplication.infrastructure.torneopal.dto.GoalsResponse
 import com.example.trainingapplication.infrastructure.torneopal.dto.ScoreDto
 import retrofit2.http.GET
 import retrofit2.http.Path
@@ -16,4 +17,8 @@ interface TorneopalApiService {
 
     @GET("games/{gameId}/score")
     suspend fun getLiveScore(@Path("gameId") gameId: String): ScoreDto
+
+    /** Returns all goal events for a game in chronological order (latest last). */
+    @GET("games/{gameId}/goals")
+    suspend fun getGoals(@Path("gameId") gameId: String): GoalsResponse
 }

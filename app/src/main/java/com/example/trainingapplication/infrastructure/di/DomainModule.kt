@@ -1,6 +1,7 @@
 package com.example.trainingapplication.infrastructure.di
 
 import com.example.trainingapplication.domain.port.inbound.ConfigureOverlayUseCase
+import com.example.trainingapplication.domain.port.inbound.FetchLastGoalUseCase
 import com.example.trainingapplication.domain.port.inbound.ManageAdvertisementsUseCase
 import com.example.trainingapplication.domain.port.inbound.SelectGameUseCase
 import com.example.trainingapplication.domain.port.inbound.StartStreamUseCase
@@ -8,6 +9,7 @@ import com.example.trainingapplication.domain.port.inbound.StopStreamUseCase
 import com.example.trainingapplication.domain.port.inbound.SyncScoreUseCase
 import com.example.trainingapplication.domain.port.inbound.UpdateScoreManuallyUseCase
 import com.example.trainingapplication.domain.usecase.ConfigureOverlayUseCaseImpl
+import com.example.trainingapplication.domain.usecase.FetchLastGoalUseCaseImpl
 import com.example.trainingapplication.domain.usecase.ManageAdvertisementsUseCaseImpl
 import com.example.trainingapplication.domain.usecase.SelectGameUseCaseImpl
 import com.example.trainingapplication.domain.usecase.StartStreamUseCaseImpl
@@ -44,4 +46,7 @@ abstract class DomainModule {
 
     @Binds @Singleton
     abstract fun bindManageAdvertisementsUseCase(impl: ManageAdvertisementsUseCaseImpl): ManageAdvertisementsUseCase
+
+    @Binds @Singleton
+    abstract fun bindFetchLastGoalUseCase(impl: FetchLastGoalUseCaseImpl): FetchLastGoalUseCase
 }
