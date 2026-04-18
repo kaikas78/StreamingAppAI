@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.room.Room
 import com.example.trainingapplication.domain.port.outbound.AssetStoragePort
+import com.example.trainingapplication.domain.port.outbound.AudioEncoderPort
 import com.example.trainingapplication.domain.port.outbound.ConfigurationPort
 import com.example.trainingapplication.domain.port.outbound.GameDataPort
 import com.example.trainingapplication.domain.port.outbound.OverlayRendererPort
@@ -14,6 +15,7 @@ import com.example.trainingapplication.domain.port.outbound.VideoCapturePort
 import com.example.trainingapplication.domain.port.outbound.VideoEncoderPort
 import com.example.trainingapplication.infrastructure.camera.Camera2Adapter
 import com.example.trainingapplication.infrastructure.encoder.MediaCodecAdapter
+import com.example.trainingapplication.infrastructure.encoder.MediaCodecAudioAdapter
 import com.example.trainingapplication.infrastructure.overlay.OpenGlOverlayAdapter
 import com.example.trainingapplication.infrastructure.storage.DataStoreConfigAdapter
 import com.example.trainingapplication.infrastructure.storage.RoomAssetAdapter
@@ -62,6 +64,9 @@ abstract class InfrastructureBindingsModule {
 
     @Binds @Singleton
     abstract fun bindVideoEncoderPort(impl: MediaCodecAdapter): VideoEncoderPort
+
+    @Binds @Singleton
+    abstract fun bindAudioEncoderPort(impl: MediaCodecAudioAdapter): AudioEncoderPort
 
     @Binds @Singleton
     abstract fun bindStreamPublisherPort(impl: RtmpStreamAdapter): StreamPublisherPort

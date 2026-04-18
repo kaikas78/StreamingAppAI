@@ -1,5 +1,6 @@
 package com.example.trainingapplication.domain.port.outbound
 
+import android.view.Surface
 import com.example.trainingapplication.domain.model.EncoderConfig
 import com.example.trainingapplication.domain.model.EncodedPacket
 import com.example.trainingapplication.domain.model.VideoFrame
@@ -10,5 +11,21 @@ interface VideoEncoderPort {
     fun start()
     fun stop()
     fun queueFrame(frame: VideoFrame)
+
+    /** Encoded video/audio packets ready to be forwarded to the stream publisher. */
     val encodedPackets: Flow<EncodedPacket>
+
+    /**
+     * H.264 SPS + PPS codec-configuration pair.
+     * Emitted once after [configure] + [start] when the codec produces its first output
+     * format. Must be forwarded to the RTMP client via [StreamPublisherPort.setVideoInfo]
+     * before any video packets are sent.
+     */
+    val videoInfo: Flow<Pair<ByteArray, ByteArray>>
+
+    /**
+     * The [Surface] the camera (or GL compositor) must draw into to feed this encoder.
+     * Available after [configure], null before that.
+     */
+    fun getInputSurface(): Surface?
 }

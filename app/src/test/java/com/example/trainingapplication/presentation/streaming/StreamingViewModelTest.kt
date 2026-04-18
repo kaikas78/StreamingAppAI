@@ -9,13 +9,20 @@ import com.example.trainingapplication.domain.model.StreamSession
 import com.example.trainingapplication.domain.model.StreamStatus
 import com.example.trainingapplication.domain.model.Team
 import com.example.trainingapplication.domain.model.TeamId
+import com.example.trainingapplication.domain.port.inbound.FetchLastGoalUseCase
 import com.example.trainingapplication.domain.port.inbound.StartStreamUseCase
 import com.example.trainingapplication.domain.port.inbound.StopStreamUseCase
 import com.example.trainingapplication.domain.port.inbound.SyncScoreUseCase
 import com.example.trainingapplication.domain.port.inbound.UpdateScoreManuallyUseCase
+import com.example.trainingapplication.domain.port.outbound.AssetStoragePort
+import com.example.trainingapplication.domain.port.outbound.AudioEncoderPort
 import com.example.trainingapplication.domain.port.outbound.ConfigurationPort
+import com.example.trainingapplication.domain.port.outbound.OverlayRendererPort
 import com.example.trainingapplication.domain.port.outbound.StreamPublisherPort
+import com.example.trainingapplication.domain.port.outbound.VideoCapturePort
+import com.example.trainingapplication.domain.port.outbound.VideoEncoderPort
 import io.mockk.coEvery
+import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -42,8 +49,14 @@ class StreamingViewModelTest {
     private lateinit var stopStreamUseCase: StopStreamUseCase
     private lateinit var syncScoreUseCase: SyncScoreUseCase
     private lateinit var updateScoreManuallyUseCase: UpdateScoreManuallyUseCase
+    private lateinit var fetchLastGoalUseCase: FetchLastGoalUseCase
     private lateinit var configurationPort: ConfigurationPort
     private lateinit var streamPublisherPort: StreamPublisherPort
+    private lateinit var videoCapturePort: VideoCapturePort
+    private lateinit var videoEncoderPort: VideoEncoderPort
+    private lateinit var audioEncoderPort: AudioEncoderPort
+    private lateinit var overlayRendererPort: OverlayRendererPort
+    private lateinit var assetStoragePort: AssetStoragePort
     private lateinit var viewModel: StreamingViewModel
 
     private val game = Game(
@@ -67,20 +80,41 @@ class StreamingViewModelTest {
     @BeforeEach
     fun setUp() {
         Dispatchers.setMain(testDispatcher)
-        startStreamUseCase = mockk()
-        stopStreamUseCase = mockk()
-        syncScoreUseCase = mockk { coEvery { execute(any(), any()) } returns emptyFlow() }
+        startStreamUseCase         = mockk()
+        stopStreamUseCase          = mockk()
+        syncScoreUseCase           = mockk { coEvery { execute(any(), any()) } returns emptyFlow() }
         updateScoreManuallyUseCase = mockk()
-        configurationPort = mockk {
-            coEvery { getYouTubeStreamKey() } returns "stream-key"
+        fetchLastGoalUseCase       = mockk {
+            coEvery { execute(any()) } returns Result.success(null)
+        }
+        // relaxed = true lets unconfigured suspend methods return sensible defaults
+        // (false for Boolean, "" for String, etc.) without explicit stubs for every call.
+        configurationPort = mockk(relaxed = true) {
+            coEvery { getYouTubeStreamKey() }     returns "stream-key"
             coEvery { getDefaultOverlayConfig() } returns OverlayConfig()
         }
         streamPublisherPort = mockk {
             coEvery { connectionStatus } returns MutableStateFlow(StreamStatus.Idle)
         }
+        videoCapturePort    = mockk(relaxed = true)
+        videoEncoderPort    = mockk(relaxed = true) {
+            every { videoInfo }      returns emptyFlow()
+            every { encodedPackets } returns emptyFlow()
+            every { getInputSurface() } returns null
+        }
+        audioEncoderPort    = mockk(relaxed = true) {
+            every { audioInfo }      returns emptyFlow()
+            every { encodedPackets } returns emptyFlow()
+        }
+        overlayRendererPort = mockk(relaxed = true)
+        assetStoragePort    = mockk {
+            coEvery { getAdvertisements() } returns Result.success(emptyList())
+        }
         viewModel = StreamingViewModel(
             startStreamUseCase, stopStreamUseCase, syncScoreUseCase,
-            updateScoreManuallyUseCase, configurationPort, streamPublisherPort
+            updateScoreManuallyUseCase, fetchLastGoalUseCase, configurationPort,
+            streamPublisherPort, videoCapturePort, videoEncoderPort,
+            audioEncoderPort, overlayRendererPort, assetStoragePort
         )
     }
 
@@ -99,6 +133,7 @@ class StreamingViewModelTest {
     @Test
     fun `setGame updates game in state`() = runTest {
         viewModel.setGame(game)
+        testDispatcher.scheduler.advanceUntilIdle()
         assertEquals(game, viewModel.uiState.value.game)
     }
 
@@ -106,6 +141,7 @@ class StreamingViewModelTest {
     fun `startStream transitions to Connecting on success`() = runTest {
         coEvery { startStreamUseCase.execute(game, any(), any()) } returns Result.success(session)
         viewModel.setGame(game)
+        testDispatcher.scheduler.advanceUntilIdle()
 
         viewModel.uiState.test {
             val initial = awaitItem()
@@ -130,6 +166,7 @@ class StreamingViewModelTest {
         coEvery { startStreamUseCase.execute(game, any(), any()) } returns
             Result.failure(RuntimeException("RTMP failed"))
         viewModel.setGame(game)
+        testDispatcher.scheduler.advanceUntilIdle()
         viewModel.startStream()
         testDispatcher.scheduler.advanceUntilIdle()
 
