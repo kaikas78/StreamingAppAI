@@ -1,6 +1,6 @@
 <resources>
     <!-- Pure Compose app — use a platform theme, no MDC/AppCompat library needed. -->
-    <style name="Theme.TrainingApplication" parent="android:Theme.Material.Light.NoActionBar">
+    <style name="Theme.SalibandyStreamingApp" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
     </style>

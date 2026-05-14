@@ -1,0 +1,37 @@
+package com.example.salibandystreamingapp.domain.port.outbound
+
+import android.view.Surface
+import com.example.salibandystreamingapp.domain.model.VideoFrame
+import com.example.salibandystreamingapp.domain.model.VideoResolution
+import kotlinx.coroutines.flow.Flow
+
+interface VideoCapturePort {
+    /**
+     * Start the camera and direct output to every surface in [surfaces].
+     * Typical streaming use: pass both the UI preview surface and the
+     * encoder's input surface so the camera feeds both simultaneously.
+     */
+    fun startPreview(surfaces: List<Surface>)
+
+    /** Convenience overload for single-surface preview (e.g. preview-only mode). */
+    fun startPreview(surface: Surface) = startPreview(listOf(surface))
+
+    fun stopPreview()
+    val frames: Flow<VideoFrame>
+    val availableResolutions: List<VideoResolution>
+    fun setResolution(resolution: VideoResolution)
+
+    /**
+     * Returns the clockwise degrees (0, 90, 180, or 270) by which the video
+     * frame must be rotated to appear upright on screen in the device's
+     * *current* display orientation.
+     *
+     * The value accounts for both the camera sensor's physical mounting angle
+     * ([CameraCharacteristics.SENSOR_ORIENTATION]) and the device's current
+     * display rotation ([android.view.Display.rotation]).
+     *
+     * Pass this value to [OverlayRendererPort.initialize] so the GL compositor
+     * can apply the matching rotation to every encoded frame.
+     */
+    fun getVideoRotationDegrees(): Int
+}

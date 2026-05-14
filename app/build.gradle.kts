@@ -8,11 +8,11 @@ plugins {
 }
 
 android {
-    namespace = "com.example.trainingapplication"
+    namespace = "com.example.salibandystreamingapp"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.example.trainingapplication"
+        applicationId = "com.example.salibandystreamingapp"
         minSdk = 26
         targetSdk = 35
         versionCode = 1

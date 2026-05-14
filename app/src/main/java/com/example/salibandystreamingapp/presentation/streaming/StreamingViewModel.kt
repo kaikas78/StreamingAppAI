@@ -1,0 +1,482 @@
+package com.example.salibandystreamingapp.presentation.streaming
+
+import android.view.Surface
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.salibandystreamingapp.domain.model.Advertisement
+import com.example.salibandystreamingapp.domain.model.EncoderConfig
+import com.example.salibandystreamingapp.domain.model.Game
+import com.example.salibandystreamingapp.domain.model.Period
+import com.example.salibandystreamingapp.domain.model.RtmpTarget
+import com.example.salibandystreamingapp.domain.model.Score
+import com.example.salibandystreamingapp.domain.model.ScoreboardState
+import com.example.salibandystreamingapp.domain.model.StreamStatus
+import com.example.salibandystreamingapp.domain.model.GoalEvent
+import com.example.salibandystreamingapp.domain.port.inbound.FetchLastGoalUseCase
+import com.example.salibandystreamingapp.domain.port.inbound.StartStreamUseCase
+import com.example.salibandystreamingapp.domain.port.inbound.StopStreamUseCase
+import com.example.salibandystreamingapp.domain.port.inbound.SyncScoreUseCase
+import com.example.salibandystreamingapp.domain.port.inbound.UpdateScoreManuallyUseCase
+import com.example.salibandystreamingapp.domain.port.outbound.AssetStoragePort
+import com.example.salibandystreamingapp.domain.port.outbound.AudioEncoderPort
+import com.example.salibandystreamingapp.domain.port.outbound.ConfigurationPort
+import com.example.salibandystreamingapp.domain.port.outbound.OverlayRendererPort
+import com.example.salibandystreamingapp.domain.port.outbound.StreamPublisherPort
+import com.example.salibandystreamingapp.domain.port.outbound.VideoCapturePort
+import com.example.salibandystreamingapp.domain.port.outbound.VideoEncoderPort
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+/** Duration the goal banner stays visible before auto-dismissing. */
+private const val GOAL_BANNER_AUTO_DISMISS_MS = 30_000L
+
+/** How long to wait for the RTMP handshake before giving up. */
+private const val CONNECTION_TIMEOUT_MS = 20_000L
+
+@HiltViewModel
+class StreamingViewModel @Inject constructor(
+    private val startStreamUseCase: StartStreamUseCase,
+    private val stopStreamUseCase: StopStreamUseCase,
+    private val syncScoreUseCase: SyncScoreUseCase,
+    private val updateScoreManuallyUseCase: UpdateScoreManuallyUseCase,
+    private val fetchLastGoalUseCase: FetchLastGoalUseCase,
+    private val configurationPort: ConfigurationPort,
+    private val streamPublisherPort: StreamPublisherPort,
+    private val videoCapturePort: VideoCapturePort,
+    private val videoEncoderPort: VideoEncoderPort,
+    private val audioEncoderPort: AudioEncoderPort,
+    private val overlayRendererPort: OverlayRendererPort,
+    private val assetStoragePort: AssetStoragePort,
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(StreamingUiState())
+    val uiState: StateFlow<StreamingUiState> = _uiState.asStateFlow()
+
+    /** Cancels the previous auto-dismiss timer whenever a new goal arrives. */
+    private var goalDismissJob: Job? = null
+
+    /** Cancels itself when the RTMP connection succeeds or explicitly fails. */
+    private var connectionTimeoutJob: Job? = null
+
+    /**
+     * The preview [Surface] from the UI [SurfaceView].
+     * Stored so we can restart the camera with the correct targets after
+     * the stream starts (adds encoder surface) or stops (preview-only again).
+     */
+    private var previewSurface: Surface? = null
+
+    init {
+        observeConnectionStatus()
+        loadAds()
+    }
+
+    fun setGame(game: Game) {
+        viewModelScope.launch {
+            val torneopalEnabled        = configurationPort.isTorneopalEnabled()
+            val homeLogoUrl             = configurationPort.getHomeTeamLogoUrl()
+            val awayLogoUrl             = configurationPort.getAwayTeamLogoUrl()
+            val scoreboardBgColor       = configurationPort.getScoreboardBgColor()
+            val scoreboardTextColor     = configurationPort.getScoreboardTextColor()
+            val goalNotificationEnabled = configurationPort.isGoalNotificationEnabled()
+            val goalBannerBgColor       = configurationPort.getGoalBannerBgColor()
+            val goalBannerTextColor     = configurationPort.getGoalBannerTextColor()
+            _uiState.update {
+                it.copy(
+                    game                    = game,
+                    torneopalEnabled        = torneopalEnabled,
+                    currentScore            = if (!torneopalEnabled) zeroScore() else null,
+                    homeTeamLogoUrl         = homeLogoUrl,
+                    awayTeamLogoUrl         = awayLogoUrl,
+                    scoreboardBgColor       = scoreboardBgColor,
+                    scoreboardTextColor     = scoreboardTextColor,
+                    goalNotificationEnabled = goalNotificationEnabled,
+                    goalBannerBgColor       = goalBannerBgColor,
+                    goalBannerTextColor     = goalBannerTextColor,
+                )
+            }
+        }
+    }
+
+    // ── Camera preview ────────────────────────────────────────────────────
+
+    fun startCameraPreview(surface: Surface) {
+        previewSurface = surface
+        videoCapturePort.startPreview(surface)  // single surface = preview-only
+    }
+
+    fun stopCameraPreview() {
+        videoCapturePort.stopPreview()
+    }
+
+    // ── Manual score controls ─────────────────────────────────────────────
+
+    fun incrementHomeScore() = adjustScore(homeDelta = +1)
+    fun decrementHomeScore() = adjustScore(homeDelta = -1)
+    fun incrementAwayScore() = adjustScore(awayDelta = +1)
+    fun decrementAwayScore() = adjustScore(awayDelta = -1)
+
+    private fun adjustScore(homeDelta: Int = 0, awayDelta: Int = 0) {
+        val current = _uiState.value.currentScore ?: zeroScore()
+        val updated = current.copy(
+            homeGoals = (current.homeGoals + homeDelta).coerceAtLeast(0),
+            awayGoals = (current.awayGoals + awayDelta).coerceAtLeast(0),
+            fetchedAt = System.currentTimeMillis()
+        )
+        _uiState.update { it.copy(currentScore = updated) }
+        val sessionId = _uiState.value.session?.id ?: return
+
+        // Keep the encoded stream's scoreboard in sync with the manual adjustment.
+        _uiState.value.game?.let { game -> pushScoreboardOverlay(game, updated) }
+
+        viewModelScope.launch {
+            updateScoreManuallyUseCase.execute(sessionId, updated.homeGoals, updated.awayGoals)
+        }
+
+        // In manual mode Torneopal is off so there is no player data to fetch.
+        // Still show the banner (without player info) when a goal is scored.
+        val scored = homeDelta > 0 || awayDelta > 0
+        if (scored && _uiState.value.goalNotificationEnabled) {
+            showGoalBanner(null) // null = no player info available in manual mode
+        }
+    }
+
+    // ── Advertisement overlay ─────────────────────────────────────────────
+
+    fun selectAd(ad: Advertisement) {
+        val wasVisible = _uiState.value.adVisible
+        _uiState.update { it.copy(selectedAd = ad) }
+        if (wasVisible) showAd(ad)
+    }
+
+    fun toggleAdVisibility() {
+        val state = _uiState.value
+        val ad = state.selectedAd ?: state.availableAds.firstOrNull() ?: return
+        if (state.adVisible) hideAd() else showAd(ad)
+    }
+
+    // ── Goal banner ───────────────────────────────────────────────────────
+
+    fun dismissGoalBanner() {
+        goalDismissJob?.cancel()
+        _uiState.update { it.copy(goalBannerVisible = false) }
+    }
+
+    // ── Stream lifecycle ──────────────────────────────────────────────────
+
+    fun startStream() {
+        val game = _uiState.value.game ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+
+            // Validate stream key before even attempting RTMP connection.
+            val streamKey = configurationPort.getYouTubeStreamKey().orEmpty()
+            if (streamKey.isBlank()) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = "YouTube stream key is not set. Add it in Settings before going live."
+                    )
+                }
+                return@launch
+            }
+
+            val target = RtmpTarget(url = "rtmp://a.rtmp.youtube.com/live2", streamKey = streamKey)
+            val overlayConfig = configurationPort.getDefaultOverlayConfig()
+
+            startStreamUseCase.execute(game, target, overlayConfig)
+                .onSuccess { session ->
+                    _uiState.update {
+                        it.copy(session = session, streamStatus = StreamStatus.Connecting, isLoading = false)
+                    }
+
+                    // Start a timeout watchdog: if the RTMP handshake hasn't completed
+                    // within CONNECTION_TIMEOUT_MS, surface an actionable error message
+                    // instead of leaving the user stuck on "Connecting to YouTube...".
+                    connectionTimeoutJob?.cancel()
+                    connectionTimeoutJob = launch {
+                        delay(CONNECTION_TIMEOUT_MS)
+                        if (_uiState.value.streamStatus is StreamStatus.Connecting) {
+                            streamPublisherPort.disconnect()
+                            val msg = "Connection timed out. Check your stream key is correct " +
+                                "and that your YouTube live stream is active in YouTube Studio."
+                            _uiState.update {
+                                it.copy(
+                                    streamStatus = StreamStatus.Error(msg, 0),
+                                    errorMessage = msg
+                                )
+                            }
+                        }
+                    }
+
+                    // ── Wire the camera → GL compositor → encoder → RTMP pipeline ──
+                    // The GL compositor sits between the camera and the encoder so it
+                    // can composite the scoreboard and advertisement overlays into every
+                    // frame before it reaches MediaCodec — that is why overlays appear
+                    // in the YouTube stream but not in a direct camera→encoder path.
+                    //
+                    // IMPORTANT: This block is wrapped in runCatching so that any GL
+                    // initialisation failure (EGL setup error, shader compile failure,
+                    // rotation-query exception, etc.) cannot abort the lambda and
+                    // prevent the audio/video flow subscriptions below from running.
+                    // If the compositor fails the camera falls back to feeding the
+                    // encoder directly (no overlays) so the stream still reaches YouTube.
+                    val encoderSurface = videoEncoderPort.getInputSurface()
+                    val preview        = previewSurface
+                    if (encoderSurface != null && preview != null) {
+                        val glSetupOk = runCatching {
+                            val cfg             = EncoderConfig()
+                            val rotationDegrees = videoCapturePort.getVideoRotationDegrees()
+                            // initialize() blocks briefly on the GL thread; use IO to avoid
+                            // blocking the Main dispatcher.
+                            withContext(Dispatchers.IO) {
+                                overlayRendererPort.initialize(
+                                    encoderSurface,
+                                    cfg.resolution.width,
+                                    cfg.resolution.height,
+                                    rotationDegrees
+                                )
+                            }
+                            // Camera targets the compositor's SurfaceTexture, NOT the encoder
+                            // surface directly.  The compositor renders every camera frame
+                            // (plus overlays) into the EGLSurface backed by the encoder.
+                            val overlayCameraSurface = overlayRendererPort.getCameraInputSurface()
+                            videoCapturePort.stopPreview()
+                            videoCapturePort.startPreview(listOf(preview, overlayCameraSurface))
+
+                            // Push the initial scoreboard so it appears from the first frame.
+                            val st    = _uiState.value
+                            val game2 = st.game
+                            val score = st.currentScore
+                            if (game2 != null && score != null) {
+                                overlayRendererPort.updateScoreboard(
+                                    ScoreboardState(
+                                        homeTeam       = game2.homeTeam,
+                                        awayTeam       = game2.awayTeam,
+                                        score          = score,
+                                        currentAdIndex = 0,
+                                        ads            = st.availableAds
+                                    )
+                                )
+                            }
+                        }.isSuccess
+
+                        // Fallback: if GL compositor setup failed, route camera directly
+                        // to the encoder surface so frames still flow to MediaCodec
+                        // (overlays will be absent but the stream will be live).
+                        if (!glSetupOk) {
+                            videoCapturePort.stopPreview()
+                            videoCapturePort.startPreview(listOf(preview, encoderSurface))
+                        }
+                    }
+
+                    // Forward SPS/PPS to the RTMP client (required before any video frames).
+                    videoEncoderPort.videoInfo
+                        .onEach { (sps, pps) -> streamPublisherPort.setVideoInfo(sps, pps) }
+                        .catch { }
+                        .launchIn(viewModelScope)
+
+                    // Forward every encoded video packet to the RTMP publisher.
+                    videoEncoderPort.encodedPackets
+                        .onEach { packet -> streamPublisherPort.publish(packet) }
+                        .catch { }
+                        .launchIn(viewModelScope)
+
+                    // ── Audio pipeline ───────────────────────────────────────
+                    // YouTube Live requires an audio track. Start capturing from
+                    // the microphone and encoding to AAC, then forward the codec
+                    // parameters and every encoded frame to the RTMP publisher.
+                    audioEncoderPort.start()
+
+                    audioEncoderPort.audioInfo
+                        .onEach { (sampleRate, isStereo) ->
+                            streamPublisherPort.setAudioInfo(sampleRate, isStereo)
+                        }
+                        .catch { }
+                        .launchIn(viewModelScope)
+
+                    audioEncoderPort.encodedPackets
+                        .onEach { packet -> streamPublisherPort.publish(packet) }
+                        .catch { }
+                        .launchIn(viewModelScope)
+
+                    if (_uiState.value.torneopalEnabled) startScoreSync(game)
+                }
+                .onFailure { error ->
+                    _uiState.update {
+                        it.copy(isLoading = false, errorMessage = error.message ?: "Failed to start stream")
+                    }
+                }
+        }
+    }
+
+    fun stopStream() {
+        val sessionId = _uiState.value.session?.id ?: return
+        viewModelScope.launch {
+            stopStreamUseCase.execute(sessionId)
+                .onSuccess {
+                    audioEncoderPort.stop()
+                    overlayRendererPort.release()
+                    _uiState.update { it.copy(streamStatus = StreamStatus.Stopped, session = null) }
+                    // Encoder is now stopped; restart camera with preview surface only
+                    // so the operator can see a live view while the stream is down.
+                    previewSurface?.let { videoCapturePort.startPreview(it) }
+                }
+                .onFailure { error -> _uiState.update { it.copy(errorMessage = error.message) } }
+        }
+    }
+
+    fun clearError() { _uiState.update { it.copy(errorMessage = null) } }
+
+    fun toggleScoreboardExpanded() {
+        _uiState.update { it.copy(scoreboardExpanded = !it.scoreboardExpanded) }
+    }
+
+    /**
+     * Called by the UI whenever the operator drags the scoreboard chip.
+     * [normX] and [normY] are the top-left corner of the chip expressed as fractions
+     * of the phone-screen container (0..1). The GL compositor maps these to stream
+     * coordinates so the scoreboard moves in the YouTube stream as well.
+     */
+    fun onScoreboardMoved(normX: Float, normY: Float) {
+        overlayRendererPort.updateScoreboardPosition(normX, normY)
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        videoCapturePort.stopPreview()
+        audioEncoderPort.stop()        // safety net: release mic if stream was never stopped
+        overlayRendererPort.release()  // safety net: release GL resources if not already done
+    }
+
+    // ── Private helpers ───────────────────────────────────────────────────
+
+    private fun showAd(ad: Advertisement) {
+        _uiState.update { it.copy(selectedAd = ad, adVisible = true, adLoading = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            overlayRendererPort.updateAdvertisement(ad)
+            _uiState.update { it.copy(adLoading = false) }
+        }
+    }
+
+    private fun hideAd() {
+        _uiState.update { it.copy(adVisible = false, adLoading = false) }
+        viewModelScope.launch(Dispatchers.IO) {
+            overlayRendererPort.updateAdvertisement(null)
+        }
+    }
+
+    private fun loadAds() {
+        viewModelScope.launch {
+            assetStoragePort.getAdvertisements()
+                .onSuccess { ads ->
+                    _uiState.update { state ->
+                        state.copy(
+                            availableAds = ads,
+                            selectedAd   = state.selectedAd ?: ads.firstOrNull()
+                        )
+                    }
+                }
+        }
+    }
+
+    private fun zeroScore() = Score(
+        homeGoals = 0, awayGoals = 0,
+        period = Period.NotStarted, gameTimeSeconds = 0,
+        fetchedAt = System.currentTimeMillis()
+    )
+
+    private fun startScoreSync(game: Game) {
+        syncScoreUseCase.execute(game.id, intervalSeconds = 30)
+            .onEach { newScore ->
+                val previousScore = _uiState.value.currentScore
+                _uiState.update { it.copy(currentScore = newScore) }
+
+                // Push updated scoreboard into the GL compositor so the stream
+                // reflects the new score immediately.
+                pushScoreboardOverlay(game, newScore)
+
+                val goalScored = previousScore != null &&
+                    (newScore.homeGoals > previousScore.homeGoals ||
+                     newScore.awayGoals > previousScore.awayGoals)
+
+                if (goalScored && _uiState.value.goalNotificationEnabled) {
+                    fetchGoalAndShowBanner(game)
+                }
+            }
+            .catch { }
+            .launchIn(viewModelScope)
+    }
+
+    /**
+     * Forwards the current game + score to the GL compositor so the scoreboard
+     * texture in the encoded stream stays in sync with the UI.
+     */
+    private fun pushScoreboardOverlay(game: Game, score: Score) {
+        overlayRendererPort.updateScoreboard(
+            ScoreboardState(
+                homeTeam       = game.homeTeam,
+                awayTeam       = game.awayTeam,
+                score          = score,
+                currentAdIndex = 0,
+                ads            = _uiState.value.availableAds
+            )
+        )
+    }
+
+    private fun fetchGoalAndShowBanner(game: Game) {
+        viewModelScope.launch {
+            val goalResult = fetchLastGoalUseCase.execute(game.id)
+            val goal = goalResult.getOrNull()
+            showGoalBanner(goal)
+        }
+    }
+
+    private fun showGoalBanner(goal: GoalEvent?) {
+        goalDismissJob?.cancel()
+        _uiState.update { it.copy(lastGoalEvent = goal, goalBannerVisible = true) }
+        goalDismissJob = viewModelScope.launch {
+            delay(GOAL_BANNER_AUTO_DISMISS_MS)
+            _uiState.update { it.copy(goalBannerVisible = false) }
+        }
+    }
+
+    private fun observeConnectionStatus() {
+        streamPublisherPort.connectionStatus
+            .onEach { status ->
+                _uiState.update { it.copy(streamStatus = status) }
+                when (status) {
+                    is StreamStatus.Live -> {
+                        // Connection established — kill the timeout watchdog.
+                        connectionTimeoutJob?.cancel()
+                        connectionTimeoutJob = null
+                    }
+                    is StreamStatus.Error -> {
+                        // Connection failed — kill the timeout watchdog and surface the
+                        // RTMP error reason as a snackbar so it isn't silently swallowed.
+                        connectionTimeoutJob?.cancel()
+                        connectionTimeoutJob = null
+                        _uiState.update { it.copy(errorMessage = status.message) }
+                    }
+                    is StreamStatus.Stopped -> {
+                        connectionTimeoutJob?.cancel()
+                        connectionTimeoutJob = null
+                    }
+                    else -> Unit
+                }
+            }
+            .catch { }
+            .launchIn(viewModelScope)
+    }
+}
