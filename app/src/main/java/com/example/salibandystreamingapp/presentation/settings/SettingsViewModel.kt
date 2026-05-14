@@ -24,6 +24,12 @@ data class SettingsUiState(
     val goalNotificationEnabled: Boolean = true,
     val goalBannerBgColor: String = "#CC000000",
     val goalBannerTextColor: String = "#FFFFFFFF",
+    // Game clock
+    val maxRoundTimeMinutes: Int = 20,
+    val roundDisplayVisible: Boolean = true,
+    val clockVisible: Boolean = true,
+    // Replay
+    val replayDurationSeconds: Int = 10,
     val isSaved: Boolean = false
 )
 
@@ -41,31 +47,39 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
-                    youtubeStreamKey  = configurationPort.getYouTubeStreamKey() ?: "",
-                    torneopalApiKey   = configurationPort.getTorneopalApiKey() ?: "",
-                    torneopalEnabled  = configurationPort.isTorneopalEnabled(),
-                    homeTeamLogoUrl   = configurationPort.getHomeTeamLogoUrl(),
-                    awayTeamLogoUrl   = configurationPort.getAwayTeamLogoUrl(),
-                    scoreboardBgColor        = configurationPort.getScoreboardBgColor(),
-                    scoreboardTextColor      = configurationPort.getScoreboardTextColor(),
-                    goalNotificationEnabled  = configurationPort.isGoalNotificationEnabled(),
-                    goalBannerBgColor        = configurationPort.getGoalBannerBgColor(),
-                    goalBannerTextColor      = configurationPort.getGoalBannerTextColor(),
+                    youtubeStreamKey        = configurationPort.getYouTubeStreamKey() ?: "",
+                    torneopalApiKey         = configurationPort.getTorneopalApiKey() ?: "",
+                    torneopalEnabled        = configurationPort.isTorneopalEnabled(),
+                    homeTeamLogoUrl         = configurationPort.getHomeTeamLogoUrl(),
+                    awayTeamLogoUrl         = configurationPort.getAwayTeamLogoUrl(),
+                    scoreboardBgColor       = configurationPort.getScoreboardBgColor(),
+                    scoreboardTextColor     = configurationPort.getScoreboardTextColor(),
+                    goalNotificationEnabled = configurationPort.isGoalNotificationEnabled(),
+                    goalBannerBgColor       = configurationPort.getGoalBannerBgColor(),
+                    goalBannerTextColor     = configurationPort.getGoalBannerTextColor(),
+                    maxRoundTimeMinutes     = configurationPort.getMaxRoundTimeMinutes(),
+                    roundDisplayVisible     = configurationPort.isRoundDisplayVisible(),
+                    clockVisible            = configurationPort.isClockVisible(),
+                    replayDurationSeconds   = configurationPort.getReplayDurationSeconds(),
                 )
             }
         }
     }
 
-    fun onYoutubeStreamKeyChange(key: String)     { _uiState.update { it.copy(youtubeStreamKey = key, isSaved = false) } }
-    fun onTorneopalApiKeyChange(key: String)       { _uiState.update { it.copy(torneopalApiKey = key, isSaved = false) } }
-    fun onTorneopalEnabledChange(enabled: Boolean) { _uiState.update { it.copy(torneopalEnabled = enabled, isSaved = false) } }
-    fun onHomeTeamLogoUrlChange(url: String)       { _uiState.update { it.copy(homeTeamLogoUrl = url, isSaved = false) } }
-    fun onAwayTeamLogoUrlChange(url: String)       { _uiState.update { it.copy(awayTeamLogoUrl = url, isSaved = false) } }
-    fun onScoreboardBgColorChange(color: String)        { _uiState.update { it.copy(scoreboardBgColor = color, isSaved = false) } }
-    fun onScoreboardTextColorChange(color: String)      { _uiState.update { it.copy(scoreboardTextColor = color, isSaved = false) } }
+    fun onYoutubeStreamKeyChange(key: String)            { _uiState.update { it.copy(youtubeStreamKey = key, isSaved = false) } }
+    fun onTorneopalApiKeyChange(key: String)              { _uiState.update { it.copy(torneopalApiKey = key, isSaved = false) } }
+    fun onTorneopalEnabledChange(enabled: Boolean)        { _uiState.update { it.copy(torneopalEnabled = enabled, isSaved = false) } }
+    fun onHomeTeamLogoUrlChange(url: String)              { _uiState.update { it.copy(homeTeamLogoUrl = url, isSaved = false) } }
+    fun onAwayTeamLogoUrlChange(url: String)              { _uiState.update { it.copy(awayTeamLogoUrl = url, isSaved = false) } }
+    fun onScoreboardBgColorChange(color: String)          { _uiState.update { it.copy(scoreboardBgColor = color, isSaved = false) } }
+    fun onScoreboardTextColorChange(color: String)        { _uiState.update { it.copy(scoreboardTextColor = color, isSaved = false) } }
     fun onGoalNotificationEnabledChange(enabled: Boolean) { _uiState.update { it.copy(goalNotificationEnabled = enabled, isSaved = false) } }
-    fun onGoalBannerBgColorChange(color: String)        { _uiState.update { it.copy(goalBannerBgColor = color, isSaved = false) } }
-    fun onGoalBannerTextColorChange(color: String)      { _uiState.update { it.copy(goalBannerTextColor = color, isSaved = false) } }
+    fun onGoalBannerBgColorChange(color: String)          { _uiState.update { it.copy(goalBannerBgColor = color, isSaved = false) } }
+    fun onGoalBannerTextColorChange(color: String)        { _uiState.update { it.copy(goalBannerTextColor = color, isSaved = false) } }
+    fun onMaxRoundTimeChange(minutes: Int)                { _uiState.update { it.copy(maxRoundTimeMinutes = minutes, isSaved = false) } }
+    fun onRoundDisplayVisibleChange(visible: Boolean)     { _uiState.update { it.copy(roundDisplayVisible = visible, isSaved = false) } }
+    fun onClockVisibleChange(visible: Boolean)            { _uiState.update { it.copy(clockVisible = visible, isSaved = false) } }
+    fun onReplayDurationChange(seconds: Int)              { _uiState.update { it.copy(replayDurationSeconds = seconds, isSaved = false) } }
 
     fun saveSettings() {
         viewModelScope.launch {
@@ -80,6 +94,10 @@ class SettingsViewModel @Inject constructor(
                 configurationPort.setGoalNotificationEnabled(goalNotificationEnabled)
                 configurationPort.saveGoalBannerBgColor(goalBannerBgColor)
                 configurationPort.saveGoalBannerTextColor(goalBannerTextColor)
+                configurationPort.saveMaxRoundTimeMinutes(maxRoundTimeMinutes)
+                configurationPort.setRoundDisplayVisible(roundDisplayVisible)
+                configurationPort.setClockVisible(clockVisible)
+                configurationPort.saveReplayDurationSeconds(replayDurationSeconds)
             }
             _uiState.update { it.copy(isSaved = true) }
         }

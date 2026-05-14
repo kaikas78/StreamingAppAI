@@ -33,6 +33,12 @@ class DataStoreConfigAdapter @Inject constructor(
         val GOAL_NOTIFICATION_ENABLED = booleanPreferencesKey("goal_notification_enabled")
         val GOAL_BANNER_BG_COLOR      = stringPreferencesKey("goal_banner_bg_color")
         val GOAL_BANNER_TEXT_COLOR    = stringPreferencesKey("goal_banner_text_color")
+        // Game clock
+        val MAX_ROUND_TIME_MINUTES    = intPreferencesKey("max_round_time_minutes")
+        val ROUND_DISPLAY_VISIBLE     = booleanPreferencesKey("round_display_visible")
+        val CLOCK_VISIBLE             = booleanPreferencesKey("clock_visible")
+        // Replay
+        val REPLAY_DURATION_SECONDS   = intPreferencesKey("replay_duration_seconds")
     }
 
     override suspend fun getDefaultOverlayConfig(): OverlayConfig {
@@ -129,5 +135,35 @@ class DataStoreConfigAdapter @Inject constructor(
 
     override suspend fun saveGoalBannerTextColor(color: String) {
         dataStore.edit { prefs -> prefs[Keys.GOAL_BANNER_TEXT_COLOR] = color }
+    }
+
+    // ── Replay ────────────────────────────────────────────────────────────
+
+    override suspend fun getMaxRoundTimeMinutes(): Int =
+        dataStore.data.first()[Keys.MAX_ROUND_TIME_MINUTES] ?: 20
+
+    override suspend fun saveMaxRoundTimeMinutes(minutes: Int) {
+        dataStore.edit { prefs -> prefs[Keys.MAX_ROUND_TIME_MINUTES] = minutes.coerceIn(10, 30) }
+    }
+
+    override suspend fun isRoundDisplayVisible(): Boolean =
+        dataStore.data.first()[Keys.ROUND_DISPLAY_VISIBLE] ?: true
+
+    override suspend fun setRoundDisplayVisible(visible: Boolean) {
+        dataStore.edit { prefs -> prefs[Keys.ROUND_DISPLAY_VISIBLE] = visible }
+    }
+
+    override suspend fun isClockVisible(): Boolean =
+        dataStore.data.first()[Keys.CLOCK_VISIBLE] ?: true
+
+    override suspend fun setClockVisible(visible: Boolean) {
+        dataStore.edit { prefs -> prefs[Keys.CLOCK_VISIBLE] = visible }
+    }
+
+    override suspend fun getReplayDurationSeconds(): Int =
+        dataStore.data.first()[Keys.REPLAY_DURATION_SECONDS] ?: 10
+
+    override suspend fun saveReplayDurationSeconds(seconds: Int) {
+        dataStore.edit { prefs -> prefs[Keys.REPLAY_DURATION_SECONDS] = seconds.coerceIn(5, 20) }
     }
 }

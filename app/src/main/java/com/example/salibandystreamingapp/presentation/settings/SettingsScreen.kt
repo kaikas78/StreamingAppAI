@@ -3,6 +3,7 @@ package com.example.salibandystreamingapp.presentation.settings
 import android.graphics.Color as AndroidColor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.material3.Slider
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,6 +47,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.core.graphics.toColorInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -249,6 +251,117 @@ fun SettingsScreen(
                 onValueChange = { viewModel.onGoalBannerTextColorChange(it) }
             )
 
+            Spacer(Modifier.height(24.dp))
+            HorizontalDivider()
+            Spacer(Modifier.height(24.dp))
+
+            // ── Game Clock ────────────────────────────────────────────────
+            Text("Game Clock", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Max round time", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "${uiState.maxRoundTimeMinutes} min",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Slider(
+                value = uiState.maxRoundTimeMinutes.toFloat(),
+                onValueChange = { viewModel.onMaxRoundTimeChange(it.toInt()) },
+                valueRange = 10f..30f,
+                steps = 19,   // 10,11,12…30 = 21 values → 19 steps
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                "Clock counts up from 0:00 to this limit, then stops automatically.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Spacer(Modifier.height(12.dp))
+
+            // Round display toggle
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Show round number (Erä N)", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        if (uiState.roundDisplayVisible) "Visible in scoreboard overlay"
+                        else "Hidden from scoreboard overlay",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = uiState.roundDisplayVisible,
+                    onCheckedChange = { viewModel.onRoundDisplayVisibleChange(it) }
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            // Clock visibility toggle
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Show game clock (MM:SS)", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        if (uiState.clockVisible) "Visible in scoreboard overlay"
+                        else "Hidden from scoreboard overlay",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = uiState.clockVisible,
+                    onCheckedChange = { viewModel.onClockVisibleChange(it) }
+                )
+            }
+
+            Spacer(Modifier.height(24.dp))
+            HorizontalDivider()
+            Spacer(Modifier.height(24.dp))
+
+            // ── Instant Replay ────────────────────────────────────────────
+            Text("Instant Replay", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Replay duration", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "${uiState.replayDurationSeconds} s",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Slider(
+                value = uiState.replayDurationSeconds.toFloat(),
+                onValueChange = { viewModel.onReplayDurationChange(it.toInt()) },
+                valueRange = 5f..20f,
+                steps = 14,        // 5,6,7…20 = 16 values → 14 steps between them
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                "Tap the Replay button during a live stream to send the last " +
+                "${uiState.replayDurationSeconds} seconds back to YouTube.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
             Spacer(Modifier.height(32.dp))
 
             Button(
@@ -298,5 +411,5 @@ private fun ColorInputRow(
 
 /** Parses "#RRGGBB" or "#AARRGGBB". Returns null if the string is invalid. */
 fun parseHexColor(hex: String): Color? = try {
-    Color(AndroidColor.parseColor(hex.trim()))
+    Color(hex.trim().toColorInt())
 } catch (_: Exception) { null }

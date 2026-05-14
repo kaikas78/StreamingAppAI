@@ -24,6 +24,7 @@ import com.example.salibandystreamingapp.domain.port.outbound.OverlayRendererPor
 import com.example.salibandystreamingapp.domain.port.outbound.StreamPublisherPort
 import com.example.salibandystreamingapp.domain.port.outbound.VideoCapturePort
 import com.example.salibandystreamingapp.domain.port.outbound.VideoEncoderPort
+import com.example.salibandystreamingapp.infrastructure.streaming.ReplayBuffer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -70,6 +71,25 @@ class StreamingViewModel @Inject constructor(
     /** Cancels itself when the RTMP connection succeeds or explicitly fails. */
     private var connectionTimeoutJob: Job? = null
 
+    /** Cancels the running replay and resumes live publishing. */
+    private var replayJob: Job? = null
+
+    /** Ticks the game clock every second while the period is in progress. */
+    private var clockJob: Job? = null
+
+    /**
+     * Ring buffer that holds the last [replayDurationSeconds] (max 20 s) of
+     * encoded packets. Fed from both the video and audio encoder flows while
+     * the stream is live.
+     */
+    private val replayBuffer = ReplayBuffer(maxDurationMs = 20_000L)
+
+    /**
+     * Set to true while a replay is playing back so the live packet forwarders
+     * skip publishing to RTMP (packets still accumulate in the buffer).
+     */
+    @Volatile private var isReplayingFlag = false
+
     /**
      * The preview [Surface] from the UI [SurfaceView].
      * Stored so we can restart the camera with the correct targets after
@@ -92,6 +112,10 @@ class StreamingViewModel @Inject constructor(
             val goalNotificationEnabled = configurationPort.isGoalNotificationEnabled()
             val goalBannerBgColor       = configurationPort.getGoalBannerBgColor()
             val goalBannerTextColor     = configurationPort.getGoalBannerTextColor()
+            val replayDuration    = configurationPort.getReplayDurationSeconds()
+            val maxRoundMinutes   = configurationPort.getMaxRoundTimeMinutes()
+            val roundVisible      = configurationPort.isRoundDisplayVisible()
+            val clockVis          = configurationPort.isClockVisible()
             _uiState.update {
                 it.copy(
                     game                    = game,
@@ -104,6 +128,10 @@ class StreamingViewModel @Inject constructor(
                     goalNotificationEnabled = goalNotificationEnabled,
                     goalBannerBgColor       = goalBannerBgColor,
                     goalBannerTextColor     = goalBannerTextColor,
+                    replayDurationSeconds   = replayDuration,
+                    maxRoundTimeSeconds     = maxRoundMinutes * 60,
+                    roundDisplayVisible     = roundVisible,
+                    clockVisible            = clockVis,
                 )
             }
         }
@@ -262,11 +290,13 @@ class StreamingViewModel @Inject constructor(
                             if (game2 != null && score != null) {
                                 overlayRendererPort.updateScoreboard(
                                     ScoreboardState(
-                                        homeTeam       = game2.homeTeam,
-                                        awayTeam       = game2.awayTeam,
-                                        score          = score,
-                                        currentAdIndex = 0,
-                                        ads            = st.availableAds
+                                        homeTeam            = game2.homeTeam,
+                                        awayTeam            = game2.awayTeam,
+                                        score               = score,
+                                        currentAdIndex      = 0,
+                                        ads                 = st.availableAds,
+                                        roundDisplayVisible = st.roundDisplayVisible,
+                                        clockVisible        = st.clockVisible,
                                     )
                                 )
                             }
@@ -287,16 +317,18 @@ class StreamingViewModel @Inject constructor(
                         .catch { }
                         .launchIn(viewModelScope)
 
-                    // Forward every encoded video packet to the RTMP publisher.
+                    // Forward every encoded video packet to the RTMP publisher AND
+                    // feed the replay ring buffer. Skip publishing during replay so
+                    // only the buffered (restamped) frames reach YouTube.
                     videoEncoderPort.encodedPackets
-                        .onEach { packet -> streamPublisherPort.publish(packet) }
+                        .onEach { packet ->
+                            replayBuffer.add(packet)
+                            if (!isReplayingFlag) streamPublisherPort.publish(packet)
+                        }
                         .catch { }
                         .launchIn(viewModelScope)
 
                     // ── Audio pipeline ───────────────────────────────────────
-                    // YouTube Live requires an audio track. Start capturing from
-                    // the microphone and encoding to AAC, then forward the codec
-                    // parameters and every encoded frame to the RTMP publisher.
                     audioEncoderPort.start()
 
                     audioEncoderPort.audioInfo
@@ -306,8 +338,12 @@ class StreamingViewModel @Inject constructor(
                         .catch { }
                         .launchIn(viewModelScope)
 
+                    // Feed audio packets into the replay buffer and gate during replay.
                     audioEncoderPort.encodedPackets
-                        .onEach { packet -> streamPublisherPort.publish(packet) }
+                        .onEach { packet ->
+                            replayBuffer.add(packet)
+                            if (!isReplayingFlag) streamPublisherPort.publish(packet)
+                        }
                         .catch { }
                         .launchIn(viewModelScope)
 
@@ -326,9 +362,14 @@ class StreamingViewModel @Inject constructor(
         viewModelScope.launch {
             stopStreamUseCase.execute(sessionId)
                 .onSuccess {
+                    stopClock()
+                    replayJob?.cancel()
+                    replayJob = null
+                    isReplayingFlag = false
+                    replayBuffer.clear()
                     audioEncoderPort.stop()
                     overlayRendererPort.release()
-                    _uiState.update { it.copy(streamStatus = StreamStatus.Stopped, session = null) }
+                    _uiState.update { it.copy(streamStatus = StreamStatus.Stopped, session = null, isReplaying = false) }
                     // Encoder is now stopped; restart camera with preview surface only
                     // so the operator can see a live view while the stream is down.
                     previewSurface?.let { videoCapturePort.startPreview(it) }
@@ -338,6 +379,140 @@ class StreamingViewModel @Inject constructor(
     }
 
     fun clearError() { _uiState.update { it.copy(errorMessage = null) } }
+
+    // ── Game clock ────────────────────────────────────────────────────────
+
+    /** Start the clock if stopped, stop it if running. */
+    fun toggleClock() {
+        if (_uiState.value.clockRunning) stopClock() else startClock()
+    }
+
+    private fun startClock() {
+        if (clockJob?.isActive == true) return
+        _uiState.update { it.copy(clockRunning = true) }
+        clockJob = viewModelScope.launch {
+            while (true) {
+                delay(1_000L)
+                val state   = _uiState.value
+                val score   = state.currentScore ?: break
+                val maxTime = state.maxRoundTimeSeconds
+                if (score.gameTimeSeconds >= maxTime) {
+                    // Auto-stop at max round time
+                    stopClock()
+                    break
+                }
+                val updated = score.copy(
+                    gameTimeSeconds = score.gameTimeSeconds + 1,
+                    fetchedAt       = System.currentTimeMillis()
+                )
+                _uiState.update { it.copy(currentScore = updated) }
+                state.game?.let { pushScoreboardOverlay(it, updated) }
+            }
+        }
+    }
+
+    private fun stopClock() {
+        clockJob?.cancel()
+        clockJob = null
+        _uiState.update { it.copy(clockRunning = false) }
+    }
+
+    /**
+     * Directly set the game clock to [seconds] (clamped to 0..maxRoundTimeSeconds).
+     * The clock keeps whatever running/stopped state it was already in.
+     */
+    fun setClockTime(seconds: Int) {
+        val state   = _uiState.value
+        val current = state.currentScore ?: return
+        val clamped = seconds.coerceIn(0, state.maxRoundTimeSeconds)
+        val updated = current.copy(gameTimeSeconds = clamped, fetchedAt = System.currentTimeMillis())
+        _uiState.update { it.copy(currentScore = updated) }
+        state.game?.let { pushScoreboardOverlay(it, updated) }
+    }
+
+    // ── Period (erä) controls ─────────────────────────────────────────────
+
+    fun incrementPeriod() = changePeriod(delta = +1)
+    fun decrementPeriod() = changePeriod(delta = -1)
+
+    private fun changePeriod(delta: Int) {
+        val current = _uiState.value.currentScore ?: return
+        val currentNumber = when (val p = current.period) {
+            is Period.InProgress -> p.number
+            is Period.NotStarted -> 0
+            else                 -> 1
+        }
+        val newNumber = (currentNumber + delta).coerceAtLeast(1)
+        val updated   = current.copy(
+            period          = Period.InProgress(newNumber),
+            gameTimeSeconds = 0,
+            fetchedAt       = System.currentTimeMillis()
+        )
+        // Changing the period resets and stops the clock so the operator
+        // can review before pressing start.
+        stopClock()
+        _uiState.update { it.copy(currentScore = updated) }
+        _uiState.value.game?.let { pushScoreboardOverlay(it, updated) }
+    }
+
+    /**
+     * Trigger an instant replay. Takes a snapshot of the last [replayDurationSeconds]
+     * from the ring buffer, gates live publishing, and resends the buffered packets
+     * with timestamps shifted to continue from the last live frame — so YouTube
+     * sees an unbroken, monotonically-increasing timestamp sequence.
+     *
+     * Live frames keep accumulating in the buffer during playback, so
+     * another replay can be triggered immediately after this one finishes.
+     */
+    fun triggerReplay() {
+        if (isReplayingFlag) return
+        if (_uiState.value.streamStatus !is StreamStatus.Live) return
+
+        val durationMs = _uiState.value.replayDurationSeconds * 1_000L
+        val packets    = replayBuffer.snapshot(durationMs)
+        if (packets.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Not enough footage buffered yet — wait a few more seconds.") }
+            return
+        }
+
+        replayJob?.cancel()
+        replayJob = viewModelScope.launch {
+            isReplayingFlag = true
+            _uiState.update { it.copy(isReplaying = true, replayProgress = 0f) }
+
+            // Restamp: shift all packets so the first one follows the last live frame.
+            // ONE_FRAME_US (≈33 ms at 30 fps) keeps the timeline gap natural.
+            val ONE_FRAME_US    = 33_333L
+            val firstPacketUs   = packets.first().timestampUs
+            // lastLiveTimestampUs = the latest video packet the encoder has produced.
+            // We approximate it from the buffer's most recent video packet.
+            val lastLiveUs      = replayBuffer.snapshot(0L).lastOrNull()?.timestampUs
+                ?: packets.last().timestampUs
+            val timestampOffset = lastLiveUs - firstPacketUs + ONE_FRAME_US
+
+            val totalDurationUs = packets.last().timestampUs - firstPacketUs
+            var prevOriginalUs  = firstPacketUs
+
+            for (packet in packets) {
+                // Delay proportional to the gap between consecutive packet timestamps
+                // so the replay plays back at the original recorded speed.
+                val gapUs = (packet.timestampUs - prevOriginalUs).coerceAtLeast(0L)
+                if (gapUs > 0L) delay(gapUs / 1_000L)
+                prevOriginalUs = packet.timestampUs
+
+                val restamped = packet.copy(timestampUs = packet.timestampUs + timestampOffset)
+                streamPublisherPort.publish(restamped)
+
+                // Update progress for the UI indicator.
+                val elapsedUs   = (packet.timestampUs - firstPacketUs).toFloat()
+                val progressVal = if (totalDurationUs > 0) (elapsedUs / totalDurationUs).coerceIn(0f, 1f) else 1f
+                _uiState.update { it.copy(replayProgress = progressVal) }
+            }
+
+            isReplayingFlag = false
+            _uiState.update { it.copy(isReplaying = false, replayProgress = 0f) }
+        }
+    }
 
     fun toggleScoreboardExpanded() {
         _uiState.update { it.copy(scoreboardExpanded = !it.scoreboardExpanded) }
@@ -402,10 +577,18 @@ class StreamingViewModel @Inject constructor(
             .onEach { newScore ->
                 val previousScore = _uiState.value.currentScore
                 _uiState.update { it.copy(currentScore = newScore) }
-
-                // Push updated scoreboard into the GL compositor so the stream
-                // reflects the new score immediately.
                 pushScoreboardOverlay(game, newScore)
+
+                // If Torneopal reports the game is now InProgress and the local
+                // clock is not yet running, start it so it ticks smoothly between
+                // API polls (the API corrects the time every 30 s).
+                if (newScore.period is Period.InProgress && !_uiState.value.clockRunning) {
+                    startClock()
+                }
+                // If Torneopal reports the game is not in progress, stop the clock.
+                if (newScore.period !is Period.InProgress && _uiState.value.clockRunning) {
+                    stopClock()
+                }
 
                 val goalScored = previousScore != null &&
                     (newScore.homeGoals > previousScore.homeGoals ||
@@ -424,13 +607,16 @@ class StreamingViewModel @Inject constructor(
      * texture in the encoded stream stays in sync with the UI.
      */
     private fun pushScoreboardOverlay(game: Game, score: Score) {
+        val st = _uiState.value
         overlayRendererPort.updateScoreboard(
             ScoreboardState(
-                homeTeam       = game.homeTeam,
-                awayTeam       = game.awayTeam,
-                score          = score,
-                currentAdIndex = 0,
-                ads            = _uiState.value.availableAds
+                homeTeam            = game.homeTeam,
+                awayTeam            = game.awayTeam,
+                score               = score,
+                currentAdIndex      = 0,
+                ads                 = st.availableAds,
+                roundDisplayVisible = st.roundDisplayVisible,
+                clockVisible        = st.clockVisible,
             )
         )
     }

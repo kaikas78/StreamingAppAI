@@ -24,6 +24,22 @@ interface ConfigurationPort {
     suspend fun getScoreboardTextColor(): String
     suspend fun saveScoreboardTextColor(color: String)
 
+    // ── Game clock ───────────────────────────────────────────────────────
+    /** Maximum round (erä) duration in minutes (10–25). Default: 20. */
+    suspend fun getMaxRoundTimeMinutes(): Int
+    suspend fun saveMaxRoundTimeMinutes(minutes: Int)
+    /** Whether the round label ("Erä N") is shown in the scoreboard overlay. Default: true. */
+    suspend fun isRoundDisplayVisible(): Boolean
+    suspend fun setRoundDisplayVisible(visible: Boolean)
+    /** Whether the game clock is shown in the scoreboard overlay. Default: true. */
+    suspend fun isClockVisible(): Boolean
+    suspend fun setClockVisible(visible: Boolean)
+
+    // ── Replay ────────────────────────────────────────────────────────────
+    /** Duration of the instant replay in seconds (5–20). Default: 10. */
+    suspend fun getReplayDurationSeconds(): Int
+    suspend fun saveReplayDurationSeconds(seconds: Int)
+
     // ── Goal notification banner ──────────────────────────────────────────
     /** Whether the goal scorer / assist banner should be shown after each goal. */
     suspend fun isGoalNotificationEnabled(): Boolean

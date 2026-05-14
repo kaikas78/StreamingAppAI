@@ -47,4 +47,20 @@ data class StreamingUiState(
     val goalBannerBgColor: String = "#CC000000",
     /** Banner text color hex (from Settings). */
     val goalBannerTextColor: String = "#FFFFFFFF",
+    // ── Game clock ────────────────────────────────────────────────────────
+    /** True while the local countdown clock is ticking. */
+    val clockRunning: Boolean = false,
+    /** Max seconds per round (loaded from Settings, default 20 min = 1200 s). */
+    val maxRoundTimeSeconds: Int = 1200,
+    /** Whether the period label ("Erä N") is shown. */
+    val roundDisplayVisible: Boolean = true,
+    /** Whether the game clock ("MM:SS") is shown. */
+    val clockVisible: Boolean = true,
+    // ── Instant Replay ────────────────────────────────────────────────────
+    /** True while a replay is actively being sent to YouTube. */
+    val isReplaying: Boolean = false,
+    /** 0.0–1.0 progress through the replay for the circular indicator. */
+    val replayProgress: Float = 0f,
+    /** Configured replay window in seconds (loaded from Settings on stream start). */
+    val replayDurationSeconds: Int = 10,
 )

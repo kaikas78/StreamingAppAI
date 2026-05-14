@@ -1,6 +1,7 @@
 package com.example.salibandystreamingapp.presentation.streaming
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -30,10 +31,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlayArrow as PlayIcon
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
+import com.example.salibandystreamingapp.domain.model.Period
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -46,6 +52,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -64,7 +71,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.core.content.ContextCompat
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -85,6 +97,7 @@ private val STREAMING_PERMISSIONS = arrayOf(
     Manifest.permission.RECORD_AUDIO,
 )
 
+@SuppressLint("UnusedBoxWithConstraintsScope")
 @Composable
 fun StreamingScreen(
     game: Game,
@@ -94,6 +107,7 @@ fun StreamingScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+    var showStopDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
     // ── Runtime permission handling ────────────────────────────────────────
@@ -187,6 +201,23 @@ fun StreamingScreen(
                 modifier = Modifier.weight(1f)
             )
             StreamStatusDot(status = uiState.streamStatus)
+            // ── Clock start/stop (icon only) ─────────────────────────────
+            if (uiState.streamStatus is StreamStatus.Live && uiState.clockVisible) {
+                IconButton(onClick = viewModel::toggleClock) {
+                    Icon(
+                        if (uiState.clockRunning) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (uiState.clockRunning) "Pysäytä kello" else "Käynnistä kello",
+                        tint = if (uiState.clockRunning) Color(0xFF4CAF50) else Color.White
+                    )
+                }
+            }
+            // ── Replay button ────────────────────────────────────────────
+            ReplayButton(
+                isLive      = uiState.streamStatus is StreamStatus.Live,
+                isReplaying = uiState.isReplaying,
+                progress    = uiState.replayProgress,
+                onClick     = viewModel::triggerReplay,
+            )
             IconButton(onClick = onNavigateToOverlaySettings) {
                 Icon(Icons.Default.Settings, contentDescription = "Overlay settings", tint = Color.White)
             }
@@ -206,6 +237,13 @@ fun StreamingScreen(
                 containerWidthPx   = constraints.maxWidth.toFloat(),
                 containerHeightPx  = constraints.maxHeight.toFloat(),
                 onToggleExpanded   = viewModel::toggleScoreboardExpanded,
+                clockRunning        = uiState.clockRunning,
+                roundDisplayVisible = uiState.roundDisplayVisible,
+                clockVisible        = uiState.clockVisible,
+                onToggleClock      = viewModel::toggleClock,
+                onSetClockTime     = viewModel::setClockTime,
+                onIncrementPeriod  = viewModel::incrementPeriod,
+                onDecrementPeriod  = viewModel::decrementPeriod,
                 onIncrementHome    = viewModel::incrementHomeScore,
                 onDecrementHome    = viewModel::decrementHomeScore,
                 onIncrementAway    = viewModel::incrementAwayScore,
@@ -240,30 +278,12 @@ fun StreamingScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Stream start/stop button
-            when (uiState.streamStatus) {
-                is StreamStatus.Idle, is StreamStatus.Stopped, is StreamStatus.Error -> {
-                    Button(
-                        onClick = { viewModel.startStream() },
-                        enabled = !uiState.isLoading,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        if (uiState.isLoading) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null)
-                            Text("  Go Live")
-                        }
-                    }
-                }
-                is StreamStatus.Connecting, is StreamStatus.Live -> {
-                    Button(onClick = { viewModel.stopStream() }, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Default.Stop, contentDescription = null)
-                        Text("  Stop Stream")
-                    }
-                }
-            }
+            // Status text
+            Text(
+                text  = streamStatusText(uiState.streamStatus),
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.White.copy(alpha = 0.8f)
+            )
 
             // Advertisement activation row (only shown when ads are configured)
             if (uiState.availableAds.isNotEmpty()) {
@@ -277,10 +297,51 @@ fun StreamingScreen(
                 )
             }
 
-            Text(
-                text = streamStatusText(uiState.streamStatus),
-                style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = 0.8f)
+            // Go Live / Stop — always last so it's as far down as possible
+            when (uiState.streamStatus) {
+                is StreamStatus.Idle, is StreamStatus.Stopped, is StreamStatus.Error -> {
+                    Button(
+                        onClick  = { viewModel.startStream() },
+                        enabled  = !uiState.isLoading,
+                        colors   = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (uiState.isLoading) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null)
+                            Text("  Go Live")
+                        }
+                    }
+                }
+                is StreamStatus.Connecting, is StreamStatus.Live -> {
+                    Button(
+                        onClick  = { showStopDialog = true },
+                        colors   = ButtonDefaults.buttonColors(containerColor = Color(0xFF555555)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Stop, contentDescription = null)
+                        Text("  Stop Stream")
+                    }
+                }
+            }
+        }
+
+        // ── Stop stream confirmation dialog ──────────────────────────────────
+        if (showStopDialog) {
+            AlertDialog(
+                onDismissRequest = { showStopDialog = false },
+                title   = { Text("Lopeta lähetys?") },
+                text    = { Text("Haluatko varmasti lopettaa suoran lähetyksen?") },
+                confirmButton   = {
+                    Button(
+                        onClick = { showStopDialog = false; viewModel.stopStream() },
+                        colors  = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935))
+                    ) { Text("Lopeta") }
+                },
+                dismissButton   = {
+                    TextButton(onClick = { showStopDialog = false }) { Text("Peruuta") }
+                }
             )
         }
 
@@ -475,6 +536,9 @@ private fun DraggableScoreboardOverlay(
     score: Score,
     expanded: Boolean,
     torneopalEnabled: Boolean,
+    clockRunning: Boolean,
+    roundDisplayVisible: Boolean,
+    clockVisible: Boolean,
     homeLogoUrl: String,
     awayLogoUrl: String,
     bgColor: Color,
@@ -482,6 +546,10 @@ private fun DraggableScoreboardOverlay(
     containerWidthPx: Float,
     containerHeightPx: Float,
     onToggleExpanded: () -> Unit,
+    onToggleClock: () -> Unit,
+    onSetClockTime: (Int) -> Unit,
+    onIncrementPeriod: () -> Unit,
+    onDecrementPeriod: () -> Unit,
     onIncrementHome: () -> Unit,
     onDecrementHome: () -> Unit,
     onIncrementAway: () -> Unit,
@@ -521,35 +589,47 @@ private fun DraggableScoreboardOverlay(
                 detectTapGestures { onToggleExpanded() }
             }
     ) {
-        if (expanded && !torneopalEnabled) {
+        if (expanded) {
             ExpandedScoreboardChip(
-                homeShort       = game.homeTeam.shortName,
-                awayShort       = game.awayTeam.shortName,
-                score           = score,
-                homeLogoUrl     = homeLogoUrl,
-                awayLogoUrl     = awayLogoUrl,
-                bgColor         = bgColor,
-                textColor       = textColor,
-                onIncrementHome = onIncrementHome,
-                onDecrementHome = onDecrementHome,
-                onIncrementAway = onIncrementAway,
-                onDecrementAway = onDecrementAway,
+                homeShort           = game.homeTeam.shortName,
+                awayShort           = game.awayTeam.shortName,
+                score               = score,
+                homeLogoUrl         = homeLogoUrl,
+                awayLogoUrl         = awayLogoUrl,
+                bgColor             = bgColor,
+                textColor           = textColor,
+                torneopalEnabled    = torneopalEnabled,
+                clockRunning        = clockRunning,
+                roundDisplayVisible = roundDisplayVisible,
+                clockVisible        = clockVisible,
+                onToggleClock       = onToggleClock,
+                onSetClockTime      = onSetClockTime,
+                onIncrementPeriod   = onIncrementPeriod,
+                onDecrementPeriod   = onDecrementPeriod,
+                onIncrementHome     = onIncrementHome,
+                onDecrementHome     = onDecrementHome,
+                onIncrementAway     = onIncrementAway,
+                onDecrementAway     = onDecrementAway,
             )
         } else {
             ScoreboardChip(
-                homeShort   = game.homeTeam.shortName,
-                awayShort   = game.awayTeam.shortName,
-                score       = score,
-                homeLogoUrl = homeLogoUrl,
-                awayLogoUrl = awayLogoUrl,
-                bgColor     = bgColor,
-                textColor   = textColor,
+                homeShort           = game.homeTeam.shortName,
+                awayShort           = game.awayTeam.shortName,
+                score               = score,
+                homeLogoUrl         = homeLogoUrl,
+                awayLogoUrl         = awayLogoUrl,
+                bgColor             = bgColor,
+                textColor           = textColor,
+                roundDisplayVisible = roundDisplayVisible,
+                clockVisible        = clockVisible,
             )
         }
     }
 }
 
 // ── Collapsed scoreboard chip ─────────────────────────────────────────────────
+//
+// Shows: HOME  N – N  AWAY  |  Erä X  MM:SS
 
 @Composable
 private fun ScoreboardChip(
@@ -561,6 +641,9 @@ private fun ScoreboardChip(
     bgColor: Color,
     textColor: Color,
     modifier: Modifier = Modifier,
+    roundDisplayVisible: Boolean = true,
+    clockVisible: Boolean = true,
+
 ) {
     Row(
         modifier = modifier
@@ -571,13 +654,39 @@ private fun ScoreboardChip(
     ) {
         TeamLogo(url = homeLogoUrl, description = homeShort)
         Text(homeShort, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-        Text("${score.homeGoals} - ${score.awayGoals}", color = textColor, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Text("${score.homeGoals} – ${score.awayGoals}", color = textColor, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Text(awayShort, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         TeamLogo(url = awayLogoUrl, description = awayShort)
+
+        if (roundDisplayVisible || clockVisible) {
+            // Thin vertical divider
+            Box(modifier = Modifier.height(18.dp).width(1.dp).background(textColor.copy(alpha = 0.4f)))
+            if (roundDisplayVisible) {
+                Text(
+                    periodDisplayText(score.period),
+                    color      = textColor,
+                    fontSize   = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            if (clockVisible) {
+                Text(
+                    formatClockUi(score.gameTimeSeconds),
+                    color      = textColor.copy(alpha = 0.85f),
+                    fontSize   = 12.sp,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                )
+            }
+        }
     }
 }
 
-// ── Expanded scoreboard chip with inline +/− controls ────────────────────────
+// ── Expanded scoreboard chip ──────────────────────────────────────────────────
+//
+// Layout (Column):
+//   Row 1: score row (same visual as collapsed chip)
+//   Row 2: score +/- controls  (manual mode only)
+//   Row 3: [−] Erä N [+]   [▶/⏸] MM:SS
 
 @Composable
 private fun ExpandedScoreboardChip(
@@ -588,24 +697,173 @@ private fun ExpandedScoreboardChip(
     awayLogoUrl: String,
     bgColor: Color,
     textColor: Color,
+    torneopalEnabled: Boolean,
+    clockRunning: Boolean,
+    modifier: Modifier = Modifier,
+    roundDisplayVisible: Boolean = true,
+    clockVisible: Boolean = true,
+    onToggleClock: () -> Unit,
+    onSetClockTime: (Int) -> Unit,
+    onIncrementPeriod: () -> Unit,
+    onDecrementPeriod: () -> Unit,
     onIncrementHome: () -> Unit,
     onDecrementHome: () -> Unit,
     onIncrementAway: () -> Unit,
     onDecrementAway: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
-    Row(
+    // Local state for the clock-edit dialog
+    var showClockEdit by remember { mutableStateOf(false) }
+    var clockInput    by remember { mutableStateOf("") }
+    var clockInputErr by remember { mutableStateOf(false) }
+
+    // Confirm helper — parses "MM:SS" or "M:SS", calls onSetClockTime, closes dialog
+    fun confirmClockEdit() {
+        val parsed = parseClockInput(clockInput)
+        if (parsed == null) { clockInputErr = true; return }
+        onSetClockTime(parsed)
+        showClockEdit = false
+    }
+
+    if (showClockEdit) {
+        AlertDialog(
+            onDismissRequest = { showClockEdit = false; clockInputErr = false },
+            title   = { Text("Aseta peliaika") },
+            text    = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedTextField(
+                        value        = clockInput,
+                        onValueChange = { clockInput = it; clockInputErr = false },
+                        label        = { Text("Aika (M:SS tai MM:SS)") },
+                        placeholder  = { Text(formatClockUi(score.gameTimeSeconds)) },
+                        isError      = clockInputErr,
+                        singleLine   = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction    = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { confirmClockEdit() })
+                    )
+                    if (clockInputErr) {
+                        Text(
+                            "Virheellinen muoto — käytä esim. 5:30 tai 12:00",
+                            color  = androidx.compose.material3.MaterialTheme.colorScheme.error,
+                            style  = androidx.compose.material3.MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { confirmClockEdit() }) { Text("Aseta") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClockEdit = false; clockInputErr = false }) { Text("Peruuta") }
+            }
+        )
+    }
+
+    Column(
         modifier = modifier
             .background(bgColor, RoundedCornerShape(6.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        ScoreAdjustColumn(homeShort, homeLogoUrl, score.homeGoals, textColor, onIncrementHome, onDecrementHome)
-        Spacer(Modifier.width(4.dp))
-        Text("${score.homeGoals} - ${score.awayGoals}", color = textColor, fontSize = 20.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-        Spacer(Modifier.width(4.dp))
-        ScoreAdjustColumn(awayShort, awayLogoUrl, score.awayGoals, textColor, onIncrementAway, onDecrementAway)
+        // Row 1 — score display
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TeamLogo(url = homeLogoUrl, description = homeShort)
+            Text(homeShort, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Text("${score.homeGoals} – ${score.awayGoals}", color = textColor, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text(awayShort, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            TeamLogo(url = awayLogoUrl, description = awayShort)
+        }
+
+        // Row 2 — score adjust controls (manual mode only)
+        if (!torneopalEnabled) {
+            Row(
+                modifier              = Modifier.width(220.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment     = Alignment.CenterVertically
+            ) {
+                ScoreAdjustColumn(
+                    homeShort, homeLogoUrl, score.homeGoals, textColor, onIncrementHome, onDecrementHome
+                )
+                ScoreAdjustColumn(
+                    awayShort, awayLogoUrl, score.awayGoals, textColor, onIncrementAway, onDecrementAway
+                )
+            }
+        }
+
+        // Row 3a — period controls (own row, only when roundDisplayVisible)
+        if (roundDisplayVisible) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment     = Alignment.CenterVertically
+            ) {
+                if (!torneopalEnabled) {
+                    FilledTonalIconButton(onClick = onDecrementPeriod, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Default.Remove, contentDescription = "Edellinen erä", modifier = Modifier.size(14.dp))
+                    }
+                    Text(
+                        periodDisplayText(score.period),
+                        color      = textColor,
+                        fontSize   = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    FilledTonalIconButton(onClick = onIncrementPeriod, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Default.Add, contentDescription = "Seuraava erä", modifier = Modifier.size(14.dp))
+                    }
+                } else {
+                    Text(
+                        periodDisplayText(score.period),
+                        color      = textColor,
+                        fontSize   = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        // Row 3b — clock controls (own row, only when clockVisible)
+        if (clockVisible) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment     = Alignment.CenterVertically
+            ) {
+                // Play/pause button
+                FilledTonalIconButton(onClick = onToggleClock, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        if (clockRunning) Icons.Default.Pause else Icons.Filled.PlayIcon,
+                        contentDescription = if (clockRunning) "Pysäytä kello" else "Käynnistä kello",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                // Tappable time — tap to open the manual-edit dialog
+                Text(
+                    formatClockUi(score.gameTimeSeconds),
+                    color      = if (clockRunning) textColor else textColor.copy(alpha = 0.7f),
+                    fontSize   = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    modifier   = Modifier
+                        .background(textColor.copy(alpha = 0.15f), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .pointerInput(Unit) {
+                            detectTapGestures {
+                                clockInput    = formatClockUi(score.gameTimeSeconds)
+                                clockInputErr = false
+                                showClockEdit = true
+                            }
+                        }
+                )
+                Text(
+                    "↑ muokkaa",
+                    color    = textColor.copy(alpha = 0.45f),
+                    fontSize = 10.sp
+                )
+            }
+        }
     }
 }
 
@@ -622,12 +880,42 @@ private fun ScoreAdjustColumn(
         TeamLogo(url = logoUrl, description = teamShort, size = 28.dp)
         Text(teamShort, color = textColor, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
         FilledTonalIconButton(onClick = onIncrement, modifier = Modifier.size(32.dp)) {
-            Icon(Icons.Default.Add, contentDescription = "Increase $teamShort score", modifier = Modifier.size(16.dp))
+            Icon(Icons.Default.Add, contentDescription = "Lisää maali: $teamShort", modifier = Modifier.size(16.dp))
         }
         FilledTonalIconButton(onClick = onDecrement, enabled = goals > 0, modifier = Modifier.size(32.dp)) {
-            Icon(Icons.Default.Remove, contentDescription = "Decrease $teamShort score", modifier = Modifier.size(16.dp))
+            Icon(Icons.Default.Remove, contentDescription = "Vähennä maali: $teamShort", modifier = Modifier.size(16.dp))
         }
     }
+}
+
+// ── Scoreboard display helpers ────────────────────────────────────────────────
+
+private fun periodDisplayText(period: Period): String = when (period) {
+    is Period.InProgress   -> "Erä ${period.number}"
+    is Period.Intermission -> "Tauko"
+    is Period.Finished     -> "Loppu"
+    is Period.NotStarted   -> "Erä 1"   // default so label is visible from the start
+}
+
+private fun formatClockUi(totalSeconds: Int): String {
+    val s = totalSeconds.coerceAtLeast(0)
+    return "%d:%02d".format(s / 60, s % 60)
+}
+
+/**
+ * Parse a user-typed clock string into total seconds.
+ * Accepts: "5:30", "05:30", "12:00", "0:05".
+ * Returns null if the format is invalid.
+ */
+private fun parseClockInput(input: String): Int? {
+    val trimmed = input.trim()
+    val colonIdx = trimmed.indexOf(':')
+    if (colonIdx < 1) return null           // must have at least one digit before ':'
+    val minutesPart = trimmed.substring(0, colonIdx).toIntOrNull() ?: return null
+    val secondsPart = trimmed.substring(colonIdx + 1).toIntOrNull() ?: return null
+    if (secondsPart !in 0..59) return null   // seconds must be 0-59
+    if (minutesPart < 0) return null
+    return minutesPart * 60 + secondsPart
 }
 
 // ── Team logo (optional — hidden when URL is blank) ───────────────────────────
@@ -682,6 +970,53 @@ private fun CameraPreview(
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+/**
+ * Replay button shown in the top-right of the streaming screen.
+ *
+ * - Hidden (greyed out) when the stream is not yet live.
+ * - Shows a circular progress ring while a replay is playing back.
+ * - Tapping while a replay is in progress is a no-op (debounced by [isReplaying]).
+ */
+@Composable
+private fun ReplayButton(
+    isLive: Boolean,
+    isReplaying: Boolean,
+    progress: Float,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier.size(48.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        // Circular progress ring visible during replay.
+        if (isReplaying) {
+            CircularProgressIndicator(
+                progress    = { progress },
+                modifier    = Modifier.size(40.dp),
+                color       = Color(0xFFFF9800),
+                strokeWidth = 3.dp,
+            )
+        }
+        IconButton(
+            onClick  = onClick,
+            enabled  = isLive && !isReplaying,
+            modifier = Modifier.size(40.dp)
+        ) {
+            Icon(
+                imageVector        = Icons.Default.Replay,
+                contentDescription = "Instant replay",
+                tint               = when {
+                    isReplaying -> Color(0xFFFF9800)
+                    isLive      -> Color.White
+                    else        -> Color.White.copy(alpha = 0.3f)
+                },
+                modifier = Modifier.size(24.dp)
+            )
+        }
+    }
+}
 
 @Composable
 private fun StreamStatusDot(status: StreamStatus) {
