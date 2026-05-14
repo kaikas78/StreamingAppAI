@@ -1,0 +1,67 @@
+package com.example.salibandystreamingapp.infrastructure.overlay
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import com.example.salibandystreamingapp.domain.model.GoalEvent
+
+/**
+ * Renders the goal banner (MAALI! + scorer + optional assist) into a [Bitmap]
+ * that the OpenGL compositor uploads as a 2-D overlay at the bottom-center of
+ * the encoded stream.
+ *
+ * Layout (centred horizontally):
+ *   MAALI!
+ *   #7  Mäkinen  (#15 Virtanen)
+ */
+class GoalBannerRenderer(
+    private val width: Int  = 720,
+    private val height: Int = 110,
+) {
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(210, 0, 0, 0)
+    }
+    private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color     = Color.WHITE
+        textSize  = 46f
+        typeface  = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
+    }
+    private val playerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color     = Color.WHITE
+        textSize  = 30f
+        typeface  = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
+    }
+
+    fun render(event: GoalEvent): Bitmap {
+        val bm     = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bm)
+        val cx     = width / 2f
+
+        canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), 14f, 14f, bgPaint)
+
+        val scorer     = event.scorer
+        val assist     = event.assist
+        val hasAssist  = assist != null
+
+        if (hasAssist) {
+            // Two lines: MAALI! on top, player info below
+            canvas.drawText("MAALI!", cx, 52f, titlePaint)
+            val playerLine = "#${scorer.number}  ${scorer.name}  (#${assist!!.number} ${assist.name})"
+            canvas.drawText(playerLine, cx, 90f, playerPaint)
+        } else if (scorer.name.isNotBlank()) {
+            // Two lines: MAALI! + scorer only
+            canvas.drawText("MAALI!", cx, 52f, titlePaint)
+            canvas.drawText("#${scorer.number}  ${scorer.name}", cx, 90f, playerPaint)
+        } else {
+            // Single line: just MAALI! centred vertically
+            canvas.drawText("MAALI!", cx, height / 2f + titlePaint.textSize / 3f, titlePaint)
+        }
+
+        return bm
+    }
+}

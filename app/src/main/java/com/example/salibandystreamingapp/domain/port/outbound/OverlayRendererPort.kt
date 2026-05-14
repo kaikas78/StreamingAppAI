@@ -2,6 +2,7 @@ package com.example.salibandystreamingapp.domain.port.outbound
 
 import android.view.Surface
 import com.example.salibandystreamingapp.domain.model.Advertisement
+import com.example.salibandystreamingapp.domain.model.GoalEvent
 import com.example.salibandystreamingapp.domain.model.ScoreboardState
 
 interface OverlayRendererPort {
@@ -29,6 +30,11 @@ interface OverlayRendererPort {
 
     fun updateScoreboard(state: ScoreboardState)
     fun updateAdvertisement(ad: Advertisement?)
+    /**
+     * Show or hide the goal banner at the bottom of the stream.
+     * Pass [event] to display scorer/assist; pass null to hide the banner.
+     */
+    fun updateGoalBanner(event: GoalEvent?)
 
     /**
      * Move the scoreboard overlay to a new position in the encoded stream.

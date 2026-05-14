@@ -35,19 +35,36 @@ class GameSelectionViewModel @Inject constructor(
     private val _savedAwayLogoUrl = MutableStateFlow("")
     val savedAwayLogoUrl: StateFlow<String> = _savedAwayLogoUrl.asStateFlow()
 
+    /** Pre-loaded roster CSVs — pre-fill the roster fields on the start page. */
+    private val _savedHomeRosterCsv = MutableStateFlow("")
+    val savedHomeRosterCsv: StateFlow<String> = _savedHomeRosterCsv.asStateFlow()
+
+    private val _savedAwayRosterCsv = MutableStateFlow("")
+    val savedAwayRosterCsv: StateFlow<String> = _savedAwayRosterCsv.asStateFlow()
+
     init { loadGames() }
 
     fun loadGames() {
         viewModelScope.launch {
-            _torneopalEnabled.value = configurationPort.isTorneopalEnabled()
-            _savedHomeLogoUrl.value = configurationPort.getHomeTeamLogoUrl()
-            _savedAwayLogoUrl.value = configurationPort.getAwayTeamLogoUrl()
+            _torneopalEnabled.value    = configurationPort.isTorneopalEnabled()
+            _savedHomeLogoUrl.value    = configurationPort.getHomeTeamLogoUrl()
+            _savedAwayLogoUrl.value    = configurationPort.getAwayTeamLogoUrl()
+            _savedHomeRosterCsv.value  = configurationPort.getHomeTeamRosterCsv()
+            _savedAwayRosterCsv.value  = configurationPort.getAwayTeamRosterCsv()
             _uiState.value = GameSelectionUiState.Loading
             selectGameUseCase.execute()
                 .onSuccess { games -> _uiState.value = GameSelectionUiState.Success(games) }
                 .onFailure { error ->
                     _uiState.value = GameSelectionUiState.Error(error.message ?: "Failed to load games")
                 }
+        }
+    }
+
+    /** Save rosters to DataStore so StreamingViewModel can load them when the game starts. */
+    fun saveRosters(homeCsv: String, awayCsv: String) {
+        viewModelScope.launch {
+            configurationPort.saveHomeTeamRosterCsv(homeCsv)
+            configurationPort.saveAwayTeamRosterCsv(awayCsv)
         }
     }
 

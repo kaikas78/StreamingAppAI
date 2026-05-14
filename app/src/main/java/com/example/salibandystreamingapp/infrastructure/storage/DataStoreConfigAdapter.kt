@@ -30,9 +30,13 @@ class DataStoreConfigAdapter @Inject constructor(
         val SCOREBOARD_BG_COLOR     = stringPreferencesKey("scoreboard_bg_color")
         val SCOREBOARD_TEXT_COLOR   = stringPreferencesKey("scoreboard_text_color")
         // Goal notification banner
-        val GOAL_NOTIFICATION_ENABLED = booleanPreferencesKey("goal_notification_enabled")
-        val GOAL_BANNER_BG_COLOR      = stringPreferencesKey("goal_banner_bg_color")
-        val GOAL_BANNER_TEXT_COLOR    = stringPreferencesKey("goal_banner_text_color")
+        val GOAL_NOTIFICATION_ENABLED  = booleanPreferencesKey("goal_notification_enabled")
+        val GOAL_BANNER_BG_COLOR       = stringPreferencesKey("goal_banner_bg_color")
+        val GOAL_BANNER_TEXT_COLOR     = stringPreferencesKey("goal_banner_text_color")
+        val GOAL_BANNER_DURATION_SECS  = intPreferencesKey("goal_banner_duration_seconds")
+        // Player rosters
+        val HOME_TEAM_ROSTER_CSV      = stringPreferencesKey("home_team_roster_csv")
+        val AWAY_TEAM_ROSTER_CSV      = stringPreferencesKey("away_team_roster_csv")
         // Game clock
         val MAX_ROUND_TIME_MINUTES    = intPreferencesKey("max_round_time_minutes")
         val ROUND_DISPLAY_VISIBLE     = booleanPreferencesKey("round_display_visible")
@@ -137,6 +141,13 @@ class DataStoreConfigAdapter @Inject constructor(
         dataStore.edit { prefs -> prefs[Keys.GOAL_BANNER_TEXT_COLOR] = color }
     }
 
+    override suspend fun getGoalBannerDurationSeconds(): Int =
+        dataStore.data.first()[Keys.GOAL_BANNER_DURATION_SECS] ?: 15
+
+    override suspend fun saveGoalBannerDurationSeconds(seconds: Int) {
+        dataStore.edit { prefs -> prefs[Keys.GOAL_BANNER_DURATION_SECS] = seconds.coerceIn(5, 60) }
+    }
+
     // ── Replay ────────────────────────────────────────────────────────────
 
     override suspend fun getMaxRoundTimeMinutes(): Int =
@@ -165,5 +176,21 @@ class DataStoreConfigAdapter @Inject constructor(
 
     override suspend fun saveReplayDurationSeconds(seconds: Int) {
         dataStore.edit { prefs -> prefs[Keys.REPLAY_DURATION_SECONDS] = seconds.coerceIn(5, 20) }
+    }
+
+    // ── Player rosters ───────────────────────────────────────────────────
+
+    override suspend fun getHomeTeamRosterCsv(): String =
+        dataStore.data.first()[Keys.HOME_TEAM_ROSTER_CSV] ?: ""
+
+    override suspend fun saveHomeTeamRosterCsv(csv: String) {
+        dataStore.edit { prefs -> prefs[Keys.HOME_TEAM_ROSTER_CSV] = csv }
+    }
+
+    override suspend fun getAwayTeamRosterCsv(): String =
+        dataStore.data.first()[Keys.AWAY_TEAM_ROSTER_CSV] ?: ""
+
+    override suspend fun saveAwayTeamRosterCsv(csv: String) {
+        dataStore.edit { prefs -> prefs[Keys.AWAY_TEAM_ROSTER_CSV] = csv }
     }
 }

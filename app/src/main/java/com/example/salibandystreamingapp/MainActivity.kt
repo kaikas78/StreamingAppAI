@@ -36,6 +36,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.salibandystreamingapp.domain.model.Game
 import com.example.salibandystreamingapp.presentation.gameselection.GameSelectionScreen
 import com.example.salibandystreamingapp.presentation.overlaysettings.OverlaySettingsScreen
+import com.example.salibandystreamingapp.presentation.advertisements.AdvertisementsScreen
 import com.example.salibandystreamingapp.presentation.settings.SettingsScreen
 import com.example.salibandystreamingapp.presentation.streaming.StreamingScreen
 import com.example.salibandystreamingapp.ui.theme.FloorballStreamerTheme
@@ -123,6 +124,7 @@ private object Routes {
     const val STREAMING = "streaming"
     const val OVERLAY_SETTINGS = "overlay_settings"
     const val SETTINGS = "settings"
+    const val ADVERTISEMENTS = "advertisements"
 }
 
 @Composable
@@ -153,7 +155,13 @@ private fun FloorballStreamerNavigation() {
             OverlaySettingsScreen(onNavigateBack = { navController.popBackStack() })
         }
         composable(Routes.SETTINGS) {
-            SettingsScreen(onNavigateBack = { navController.popBackStack() })
+            SettingsScreen(
+                onNavigateBack = { navController.popBackStack() },
+                onNavigateToAdvertisements = { navController.navigate(Routes.ADVERTISEMENTS) }
+            )
+        }
+        composable(Routes.ADVERTISEMENTS) {
+            AdvertisementsScreen(onNavigateBack = { navController.popBackStack() })
         }
     }
 }

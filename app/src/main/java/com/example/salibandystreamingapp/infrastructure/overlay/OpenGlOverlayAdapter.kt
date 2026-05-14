@@ -16,6 +16,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.view.Surface
 import com.example.salibandystreamingapp.domain.model.Advertisement
+import com.example.salibandystreamingapp.domain.model.GoalEvent
 import com.example.salibandystreamingapp.domain.model.ScoreboardState
 import com.example.salibandystreamingapp.domain.port.outbound.OverlayRendererPort
 import java.nio.ByteBuffer
@@ -37,7 +38,9 @@ import kotlin.math.roundToInt
  * All EGL / GL calls are confined to a single [HandlerThread] so no external
  * synchronisation is needed around the GL state.
  */
-class OpenGlOverlayAdapter @Inject constructor() : OverlayRendererPort {
+class OpenGlOverlayAdapter @Inject constructor(
+    private val localAdRenderer: LocalAdRenderer
+) : OverlayRendererPort {
 
     // ── EGL ───────────────────────────────────────────────────────────────
     private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
@@ -66,8 +69,10 @@ class OpenGlOverlayAdapter @Inject constructor() : OverlayRendererPort {
     // ── Overlay textures (2-D) ────────────────────────────────────────────
     private var scoreboardTexId     = 0
     private var adTexId             = 0
+    private var goalBannerTexId     = 0
     private var scoreboardUploaded  = false
     private var adUploaded          = false
+    private var goalBannerUploaded  = false
 
     // ── GL programs + VBOs ────────────────────────────────────────────────
     private var oesProgram      = 0    // draws OES camera texture full-screen
@@ -75,22 +80,25 @@ class OpenGlOverlayAdapter @Inject constructor() : OverlayRendererPort {
     private var fullscreenVbo   = 0
     private var scoreboardVbo   = 0
     private var adVbo           = 0
+    private var goalBannerVbo   = 0
 
     // ── Frame / overlay state  (GL-thread only) ───────────────────────────
-    private var pendingScoreboardBitmap : Bitmap? = null
-    private var pendingAdBitmap         : Bitmap? = null
-    private var showScoreboard  = false
-    private var showAd          = false
-    private var frameWidth      = 0
-    private var frameHeight     = 0
+    private var pendingScoreboardBitmap  : Bitmap? = null
+    private var pendingAdBitmap          : Bitmap? = null
+    private var pendingGoalBannerBitmap  : Bitmap? = null
+    private var showScoreboard   = false
+    private var showAd           = false
+    private var showGoalBanner   = false
+    private var frameWidth       = 0
+    private var frameHeight      = 0
 
     // ── Dedicated GL thread ───────────────────────────────────────────────
     private val glThread  = HandlerThread("GL-Overlay").also { it.start() }
     private val glHandler = Handler(glThread.looper)
 
     // Renderer helpers
-    private val scoreboardRenderer = ScoreboardRenderer()
-    private val adRenderer         = AdRenderer()
+    private val scoreboardRenderer  = ScoreboardRenderer()
+    private val goalBannerRenderer  = GoalBannerRenderer()
 
     // ── OverlayRendererPort ───────────────────────────────────────────────
 
@@ -119,6 +127,19 @@ class OpenGlOverlayAdapter @Inject constructor() : OverlayRendererPort {
         }
     }
 
+    override fun updateGoalBanner(event: GoalEvent?) {
+        if (event == null) {
+            glHandler.post { showGoalBanner = false }
+            return
+        }
+        val bitmap = goalBannerRenderer.render(event)   // cheap Canvas draw, off-GL-thread is fine
+        glHandler.post {
+            pendingGoalBannerBitmap?.recycle()
+            pendingGoalBannerBitmap = bitmap
+            showGoalBanner = true
+        }
+    }
+
     override fun updateAdvertisement(ad: Advertisement?) {
         if (ad == null) {
             glHandler.post { showAd = false }
@@ -126,10 +147,10 @@ class OpenGlOverlayAdapter @Inject constructor() : OverlayRendererPort {
         }
         // Download on a plain thread; upload on the GL thread.
         Thread {
-            val bitmap = adRenderer.loadAdvertisement(ad)
+            val bitmap = localAdRenderer.loadBitmap(ad)
             glHandler.post {
                 if (bitmap != null) {
-                    pendingAdBitmap = bitmap   // AdRenderer owns/caches the bitmap — don't recycle
+                    pendingAdBitmap = bitmap   // LocalAdRenderer owns/caches the bitmap — don't recycle
                 }
                 showAd = (bitmap != null)
             }
@@ -194,13 +215,13 @@ class OpenGlOverlayAdapter @Inject constructor() : OverlayRendererPort {
             if (oesProgram    != 0) { GLES20.glDeleteProgram(oesProgram);    oesProgram    = 0 }
             if (overlayProgram != 0) { GLES20.glDeleteProgram(overlayProgram); overlayProgram = 0 }
 
-            val texIds = intArrayOf(cameraOesTexId, scoreboardTexId, adTexId)
+            val texIds = intArrayOf(cameraOesTexId, scoreboardTexId, adTexId, goalBannerTexId)
             if (texIds.any { it != 0 }) GLES20.glDeleteTextures(texIds.size, texIds, 0)
-            cameraOesTexId = 0; scoreboardTexId = 0; adTexId = 0
+            cameraOesTexId = 0; scoreboardTexId = 0; adTexId = 0; goalBannerTexId = 0
 
-            val vboIds = intArrayOf(fullscreenVbo, scoreboardVbo, adVbo)
+            val vboIds = intArrayOf(fullscreenVbo, scoreboardVbo, adVbo, goalBannerVbo)
             if (vboIds.any { it != 0 }) GLES20.glDeleteBuffers(vboIds.size, vboIds, 0)
-            fullscreenVbo = 0; scoreboardVbo = 0; adVbo = 0
+            fullscreenVbo = 0; scoreboardVbo = 0; adVbo = 0; goalBannerVbo = 0
 
             if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
                 EGL14.eglMakeCurrent(
@@ -220,15 +241,18 @@ class OpenGlOverlayAdapter @Inject constructor() : OverlayRendererPort {
             // Reset overlay state so the next initialize() starts clean
             scoreboardUploaded = false
             adUploaded         = false
+            goalBannerUploaded = false
             showScoreboard     = false
             showAd             = false
+            showGoalBanner     = false
             pendingScoreboardBitmap?.recycle(); pendingScoreboardBitmap = null
             pendingAdBitmap = null
+            pendingGoalBannerBitmap?.recycle(); pendingGoalBannerBitmap = null
             Matrix.setIdentityM(oesGeoRotMatrix, 0)
             frameWidth  = 0
             frameHeight = 0
         }
-        adRenderer.release()
+        localAdRenderer.release()
     }
 
     // ── GL initialisation (runs on glThread) ──────────────────────────────
@@ -283,11 +307,12 @@ class OpenGlOverlayAdapter @Inject constructor() : OverlayRendererPort {
         surfaceTexture    = st
         cameraInputSurface = Surface(st)
 
-        // 6. 2-D overlay textures (scoreboard + ad)
-        val texIds = IntArray(2)
-        GLES20.glGenTextures(2, texIds, 0)
-        scoreboardTexId = texIds[0]
-        adTexId         = texIds[1]
+        // 6. 2-D overlay textures (scoreboard + ad + goal banner)
+        val texIds = IntArray(3)
+        GLES20.glGenTextures(3, texIds, 0)
+        scoreboardTexId  = texIds[0]
+        adTexId          = texIds[1]
+        goalBannerTexId  = texIds[2]
         for (id in texIds) {
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
@@ -321,9 +346,12 @@ class OpenGlOverlayAdapter @Inject constructor() : OverlayRendererPort {
         scoreboardVbo = uploadVbo(
             overlayRect(w, h, left = (w - 480) / 2, bottom = h - 110 - 20, quadW = 480, quadH = 110)
         )
-        // Ad: 320 × 180 px, anchored to top-right with 20 px margin
-        adVbo = uploadVbo(
-            overlayRect(w, h, left = w - 340, bottom = h - 200, quadW = 320, quadH = 180)
+        // Ad: full-screen
+        adVbo = uploadVbo(FULLSCREEN_QUAD)
+
+        // Goal banner: 720 × 110 px, bottom-centre, 30 px above the bottom edge
+        goalBannerVbo = uploadVbo(
+            overlayRect(w, h, left = (w - 720) / 2, bottom = 30, quadW = 720, quadH = 110)
         )
 
         GLES20.glViewport(0, 0, w, h)
@@ -350,9 +378,16 @@ class OpenGlOverlayAdapter @Inject constructor() : OverlayRendererPort {
         pendingAdBitmap?.let { bmp ->
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, adTexId)
             GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
-            // AdRenderer owns the bitmap — do not recycle here
+            // LocalAdRenderer owns the bitmap — do not recycle here
             pendingAdBitmap = null
             adUploaded = true
+        }
+        pendingGoalBannerBitmap?.let { bmp ->
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, goalBannerTexId)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            bmp.recycle()
+            pendingGoalBannerBitmap = null
+            goalBannerUploaded = true
         }
 
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
@@ -387,7 +422,12 @@ class OpenGlOverlayAdapter @Inject constructor() : OverlayRendererPort {
         }
         if (showAd && adUploaded) {
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, adTexId)
-            drawVbo(adVbo, oPosLoc, oTcLoc)
+            drawVbo(fullscreenVbo, oPosLoc, oTcLoc)
+        }
+        // Goal banner: bottom-centre, drawn last so it sits on top of everything
+        if (showGoalBanner && goalBannerUploaded) {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, goalBannerTexId)
+            drawVbo(goalBannerVbo, oPosLoc, oTcLoc)
         }
         GLES20.glDisable(GLES20.GL_BLEND)
 

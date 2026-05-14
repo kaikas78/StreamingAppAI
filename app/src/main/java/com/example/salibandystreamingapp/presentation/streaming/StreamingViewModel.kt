@@ -24,7 +24,9 @@ import com.example.salibandystreamingapp.domain.port.outbound.OverlayRendererPor
 import com.example.salibandystreamingapp.domain.port.outbound.StreamPublisherPort
 import com.example.salibandystreamingapp.domain.port.outbound.VideoCapturePort
 import com.example.salibandystreamingapp.domain.port.outbound.VideoEncoderPort
+import com.example.salibandystreamingapp.domain.model.Player
 import com.example.salibandystreamingapp.infrastructure.streaming.ReplayBuffer
+import com.example.salibandystreamingapp.presentation.streaming.GoalSelectionStep
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -41,7 +43,8 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /** Duration the goal banner stays visible before auto-dismissing. */
-private const val GOAL_BANNER_AUTO_DISMISS_MS = 30_000L
+/** Fallback used before the setting is loaded. */
+private const val GOAL_BANNER_DEFAULT_DISMISS_MS = 15_000L
 
 /** How long to wait for the RTMP handshake before giving up. */
 private const val CONNECTION_TIMEOUT_MS = 20_000L
@@ -114,8 +117,11 @@ class StreamingViewModel @Inject constructor(
             val goalBannerTextColor     = configurationPort.getGoalBannerTextColor()
             val replayDuration    = configurationPort.getReplayDurationSeconds()
             val maxRoundMinutes   = configurationPort.getMaxRoundTimeMinutes()
-            val roundVisible      = configurationPort.isRoundDisplayVisible()
-            val clockVis          = configurationPort.isClockVisible()
+            val roundVisible       = configurationPort.isRoundDisplayVisible()
+            val clockVis           = configurationPort.isClockVisible()
+            val homeRoster         = parseRosterCsv(configurationPort.getHomeTeamRosterCsv())
+            val awayRoster         = parseRosterCsv(configurationPort.getAwayTeamRosterCsv())
+            val bannerDurationMs   = configurationPort.getGoalBannerDurationSeconds() * 1_000L
             _uiState.update {
                 it.copy(
                     game                    = game,
@@ -132,6 +138,9 @@ class StreamingViewModel @Inject constructor(
                     maxRoundTimeSeconds     = maxRoundMinutes * 60,
                     roundDisplayVisible     = roundVisible,
                     clockVisible            = clockVis,
+                    homeRoster             = homeRoster,
+                    awayRoster             = awayRoster,
+                    goalBannerDurationMs   = bannerDurationMs,
                 )
             }
         }
@@ -199,6 +208,7 @@ class StreamingViewModel @Inject constructor(
     fun dismissGoalBanner() {
         goalDismissJob?.cancel()
         _uiState.update { it.copy(goalBannerVisible = false) }
+        overlayRendererPort.updateGoalBanner(null)
     }
 
     // ── Stream lifecycle ──────────────────────────────────────────────────
@@ -455,6 +465,87 @@ class StreamingViewModel @Inject constructor(
         _uiState.value.game?.let { pushScoreboardOverlay(it, updated) }
     }
 
+    // ── Goal tracker ──────────────────────────────────────────────────────
+
+    fun toggleGoalTracker() {
+        val expanded = !_uiState.value.goalTrackerExpanded
+        _uiState.update {
+            it.copy(
+                goalTrackerExpanded = expanded,
+                // Reset selection state when collapsing
+                goalSelectionStep   = if (expanded) GoalSelectionStep.SELECTING_SCORER else GoalSelectionStep.IDLE,
+                pendingGoalScorer   = null,
+            )
+        }
+    }
+
+    fun cancelGoalSelection() {
+        _uiState.update {
+            it.copy(
+                goalSelectionStep = GoalSelectionStep.IDLE,
+                pendingGoalScorer = null,
+                goalTrackerExpanded = false,
+            )
+        }
+    }
+
+    /** Step 1: operator taps a player as the scorer. */
+    fun selectGoalScorer(player: Player) {
+        _uiState.update {
+            it.copy(
+                pendingGoalScorer = player,
+                goalSelectionStep = GoalSelectionStep.SELECTING_PASSER,
+            )
+        }
+    }
+
+    /** Step 2a: operator taps a player as the passer. */
+    fun selectGoalPasser(passer: Player) = submitGoal(passer)
+
+    /** Step 2b: operator taps "no passer". */
+    fun noGoalPasser() = submitGoal(null)
+
+    private fun submitGoal(passer: Player?) {
+        val scorer = _uiState.value.pendingGoalScorer ?: return
+        val score  = _uiState.value.currentScore
+
+        val goalEvent = GoalEvent(
+            scorer          = scorer,
+            assist          = passer,
+            homeGoals       = score?.homeGoals ?: 0,
+            awayGoals       = score?.awayGoals ?: 0,
+            period          = score?.period ?: Period.NotStarted,
+            gameTimeSeconds = score?.gameTimeSeconds ?: 0,
+        )
+
+        // Show the banner and collapse the tracker
+        showGoalBanner(goalEvent)
+        _uiState.update {
+            it.copy(
+                goalSelectionStep   = GoalSelectionStep.IDLE,
+                pendingGoalScorer   = null,
+                goalTrackerExpanded = false,
+            )
+        }
+    }
+
+    /**
+     * Parse a roster CSV string into a sorted list of [Player].
+     * Each non-blank line must be "number,name". Lines that can't be parsed are skipped.
+     */
+    private fun parseRosterCsv(csv: String): List<Player> =
+        csv.lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .mapNotNull { line ->
+                val idx = line.indexOf(',')
+                if (idx < 1) return@mapNotNull null
+                val number = line.substring(0, idx).trim().toIntOrNull() ?: return@mapNotNull null
+                val name   = line.substring(idx + 1).trim().ifEmpty { return@mapNotNull null }
+                Player(number, name)
+            }
+            .sortedBy { it.number }
+
     /**
      * Trigger an instant replay. Takes a snapshot of the last [replayDurationSeconds]
      * from the ring buffer, gates live publishing, and resends the buffered packets
@@ -632,9 +723,14 @@ class StreamingViewModel @Inject constructor(
     private fun showGoalBanner(goal: GoalEvent?) {
         goalDismissJob?.cancel()
         _uiState.update { it.copy(lastGoalEvent = goal, goalBannerVisible = true) }
+        // Push to the GL stream overlay (null-safe: no banner if goal is null)
+        if (goal != null) overlayRendererPort.updateGoalBanner(goal)
+        val dismissAfterMs = _uiState.value.goalBannerDurationMs
+            .takeIf { it > 0 } ?: GOAL_BANNER_DEFAULT_DISMISS_MS
         goalDismissJob = viewModelScope.launch {
-            delay(GOAL_BANNER_AUTO_DISMISS_MS)
+            delay(dismissAfterMs)
             _uiState.update { it.copy(goalBannerVisible = false) }
+            overlayRendererPort.updateGoalBanner(null)   // hide from stream when auto-dismissed
         }
     }
 

@@ -3,9 +3,17 @@ package com.example.salibandystreamingapp.presentation.streaming
 import com.example.salibandystreamingapp.domain.model.Advertisement
 import com.example.salibandystreamingapp.domain.model.Game
 import com.example.salibandystreamingapp.domain.model.GoalEvent
+import com.example.salibandystreamingapp.domain.model.Player
 import com.example.salibandystreamingapp.domain.model.Score
 import com.example.salibandystreamingapp.domain.model.StreamSession
 import com.example.salibandystreamingapp.domain.model.StreamStatus
+
+/** Two-step state machine for the manual goal picker. */
+enum class GoalSelectionStep {
+    IDLE,              // picker is closed
+    SELECTING_SCORER,  // waiting for the scorer to be tapped
+    SELECTING_PASSER,  // scorer confirmed, waiting for passer (or "no passer")
+}
 
 data class StreamingUiState(
     val game: Game? = null,
@@ -24,43 +32,36 @@ data class StreamingUiState(
     val scoreboardBgColor: String = "#CC000000",
     val scoreboardTextColor: String = "#FFFFFFFF",
     // ── Advertisement overlay ─────────────────────────────────────────────
-    /** All saved advertisements available for activation. */
     val availableAds: List<Advertisement> = emptyList(),
-    /**
-     * The advertisement that is currently selected. Stays set even when the ad
-     * is hidden, so the operator can toggle visibility with one tap.
-     * Auto-set to the first available ad when ads are loaded.
-     */
     val selectedAd: Advertisement? = null,
-    /** Whether the selected ad is currently visible in the stream. */
     val adVisible: Boolean = false,
-    /** True while the selected ad image is being downloaded. */
     val adLoading: Boolean = false,
     // ── Goal notification banner ──────────────────────────────────────────
-    /** Most recent goal event fetched after a score change; null = no goal yet. */
     val lastGoalEvent: GoalEvent? = null,
-    /** True while the goal banner should be shown on screen. */
     val goalBannerVisible: Boolean = false,
-    /** Whether goal notifications are enabled (from Settings). */
     val goalNotificationEnabled: Boolean = true,
-    /** Banner background color hex (from Settings). */
     val goalBannerBgColor: String = "#CC000000",
-    /** Banner text color hex (from Settings). */
     val goalBannerTextColor: String = "#FFFFFFFF",
+    /** How long (ms) the banner stays visible before auto-dismissing. */
+    val goalBannerDurationMs: Long = 15_000L,
     // ── Game clock ────────────────────────────────────────────────────────
-    /** True while the local countdown clock is ticking. */
     val clockRunning: Boolean = false,
-    /** Max seconds per round (loaded from Settings, default 20 min = 1200 s). */
     val maxRoundTimeSeconds: Int = 1200,
-    /** Whether the period label ("Erä N") is shown. */
     val roundDisplayVisible: Boolean = true,
-    /** Whether the game clock ("MM:SS") is shown. */
     val clockVisible: Boolean = true,
     // ── Instant Replay ────────────────────────────────────────────────────
-    /** True while a replay is actively being sent to YouTube. */
     val isReplaying: Boolean = false,
-    /** 0.0–1.0 progress through the replay for the circular indicator. */
     val replayProgress: Float = 0f,
-    /** Configured replay window in seconds (loaded from Settings on stream start). */
     val replayDurationSeconds: Int = 10,
+    // ── Player rosters & manual goal tracker ─────────────────────────────
+    /** Home team roster loaded from Settings CSV, sorted by number. */
+    val homeRoster: List<Player> = emptyList(),
+    /** Away team roster loaded from Settings CSV, sorted by number. */
+    val awayRoster: List<Player> = emptyList(),
+    /** Whether the goal tracker chip is expanded on screen. */
+    val goalTrackerExpanded: Boolean = false,
+    /** Current step in the two-step goal entry flow. */
+    val goalSelectionStep: GoalSelectionStep = GoalSelectionStep.IDLE,
+    /** Scorer confirmed in step 1; cleared when the full entry is submitted or cancelled. */
+    val pendingGoalScorer: Player? = null,
 )

@@ -40,6 +40,19 @@ interface ConfigurationPort {
     suspend fun getReplayDurationSeconds(): Int
     suspend fun saveReplayDurationSeconds(seconds: Int)
 
+    // ── Player rosters (CSV: "number,name" per line) ─────────────────────
+    /** Raw CSV text for the home team roster. Default: empty string. */
+    suspend fun getHomeTeamRosterCsv(): String
+    suspend fun saveHomeTeamRosterCsv(csv: String)
+    /** Raw CSV text for the away team roster. Default: empty string. */
+    suspend fun getAwayTeamRosterCsv(): String
+    suspend fun saveAwayTeamRosterCsv(csv: String)
+
+    // ── Goal banner visibility duration ──────────────────────────────────
+    /** How many seconds the goal banner stays visible (5–60). Default: 15. */
+    suspend fun getGoalBannerDurationSeconds(): Int
+    suspend fun saveGoalBannerDurationSeconds(seconds: Int)
+
     // ── Goal notification banner ──────────────────────────────────────────
     /** Whether the goal scorer / assist banner should be shown after each goal. */
     suspend fun isGoalNotificationEnabled(): Boolean

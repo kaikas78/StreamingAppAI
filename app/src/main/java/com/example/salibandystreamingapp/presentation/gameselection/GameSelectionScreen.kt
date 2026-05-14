@@ -1,5 +1,6 @@
 package com.example.salibandystreamingapp.presentation.gameselection
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,8 +16,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
@@ -42,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.example.salibandystreamingapp.domain.model.Game
@@ -56,10 +61,12 @@ fun GameSelectionScreen(
     onNavigateToSettings: () -> Unit,
     viewModel: GameSelectionViewModel = hiltViewModel()
 ) {
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState           by viewModel.uiState.collectAsState()
     val torneopalEnabled  by viewModel.torneopalEnabled.collectAsState()
     val savedHomeLogoUrl  by viewModel.savedHomeLogoUrl.collectAsState()
     val savedAwayLogoUrl  by viewModel.savedAwayLogoUrl.collectAsState()
+    val savedHomeRoster   by viewModel.savedHomeRosterCsv.collectAsState()
+    val savedAwayRoster   by viewModel.savedAwayRosterCsv.collectAsState()
 
     Scaffold(
         topBar = {
@@ -80,6 +87,7 @@ fun GameSelectionScreen(
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             if (!torneopalEnabled) {
+                // ── Manual mode: team names + logos + rosters in one card ──────
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -89,9 +97,12 @@ fun GameSelectionScreen(
                     verticalArrangement = Arrangement.Center
                 ) {
                     ManualGameEntry(
-                        savedHomeLogoUrl = savedHomeLogoUrl,
-                        savedAwayLogoUrl = savedAwayLogoUrl,
-                        onStart = { homeName, awayName, homeLogoUrl, awayLogoUrl ->
+                        savedHomeLogoUrl   = savedHomeLogoUrl,
+                        savedAwayLogoUrl   = savedAwayLogoUrl,
+                        savedHomeRosterCsv = savedHomeRoster,
+                        savedAwayRosterCsv = savedAwayRoster,
+                        onStart = { homeName, awayName, homeLogoUrl, awayLogoUrl, homeCsv, awayCsv ->
+                            viewModel.saveRosters(homeCsv, awayCsv)
                             onGameSelected(
                                 viewModel.createManualGame(homeName, awayName, homeLogoUrl, awayLogoUrl)
                             )
@@ -99,6 +110,7 @@ fun GameSelectionScreen(
                     )
                 }
             } else {
+                // ── Torneopal mode: roster card + game list ────────────────────
                 when (val state = uiState) {
                     is GameSelectionUiState.Loading -> {
                         CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
@@ -114,13 +126,43 @@ fun GameSelectionScreen(
                                 Button(onClick = { viewModel.loadGames() }) { Text("Refresh") }
                             }
                         } else {
+                            // Local roster state — NOT driven by StateFlow so IME works
+                            var homeRosterLocal by rememberSaveable(savedHomeRoster) {
+                                mutableStateOf(savedHomeRoster)
+                            }
+                            var awayRosterLocal by rememberSaveable(savedAwayRoster) {
+                                mutableStateOf(savedAwayRoster)
+                            }
+                            var rosterExpanded by rememberSaveable { mutableStateOf(false) }
+
                             LazyColumn(
                                 modifier = Modifier.fillMaxSize(),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                 contentPadding = PaddingValues(16.dp)
                             ) {
+                                // Collapsible roster card above game list
+                                item {
+                                    RosterCard(
+                                        expanded        = rosterExpanded,
+                                        homeRosterLocal = homeRosterLocal,
+                                        awayRosterLocal = awayRosterLocal,
+                                        onToggle        = { rosterExpanded = !rosterExpanded },
+                                        onHomeChange    = { homeRosterLocal = it },
+                                        onAwayChange    = { awayRosterLocal = it },
+                                        onSave          = {
+                                            viewModel.saveRosters(homeRosterLocal, awayRosterLocal)
+                                        }
+                                    )
+                                }
                                 items(state.games, key = { it.id.value }) { game ->
-                                    GameCard(game = game, onClick = { onGameSelected(game) })
+                                    GameCard(
+                                        game    = game,
+                                        onClick = {
+                                            // Save rosters before navigating to the stream
+                                            viewModel.saveRosters(homeRosterLocal, awayRosterLocal)
+                                            onGameSelected(game)
+                                        }
+                                    )
                                 }
                             }
                         }
@@ -141,25 +183,30 @@ fun GameSelectionScreen(
     }
 }
 
+// ── Manual-mode setup card ────────────────────────────────────────────────────
+
 @Composable
 private fun ManualGameEntry(
     savedHomeLogoUrl: String,
     savedAwayLogoUrl: String,
-    onStart: (homeName: String, awayName: String, homeLogoUrl: String, awayLogoUrl: String) -> Unit
+    savedHomeRosterCsv: String,
+    savedAwayRosterCsv: String,
+    onStart: (homeName: String, awayName: String,
+              homeLogoUrl: String, awayLogoUrl: String,
+              homeCsv: String, awayCsv: String) -> Unit
 ) {
-    var homeName     by rememberSaveable { mutableStateOf("") }
-    var awayName     by rememberSaveable { mutableStateOf("") }
-    var homeLogoUrl  by rememberSaveable { mutableStateOf("") }
-    var awayLogoUrl  by rememberSaveable { mutableStateOf("") }
+    var homeName        by rememberSaveable { mutableStateOf("") }
+    var awayName        by rememberSaveable { mutableStateOf("") }
+    var homeLogoUrl     by rememberSaveable { mutableStateOf("") }
+    var awayLogoUrl     by rememberSaveable { mutableStateOf("") }
+    var homeRosterLocal by rememberSaveable { mutableStateOf("") }
+    var awayRosterLocal by rememberSaveable { mutableStateOf("") }
 
-    // Pre-fill logo URL fields once the saved values load from DataStore,
-    // but only if the user hasn't typed anything yet.
-    LaunchedEffect(savedHomeLogoUrl) {
-        if (homeLogoUrl.isBlank() && savedHomeLogoUrl.isNotBlank()) homeLogoUrl = savedHomeLogoUrl
-    }
-    LaunchedEffect(savedAwayLogoUrl) {
-        if (awayLogoUrl.isBlank() && savedAwayLogoUrl.isNotBlank()) awayLogoUrl = savedAwayLogoUrl
-    }
+    // Pre-fill from DataStore once each value loads (only if user hasn't typed anything yet)
+    LaunchedEffect(savedHomeLogoUrl)   { if (homeLogoUrl.isBlank()     && savedHomeLogoUrl.isNotBlank())   homeLogoUrl     = savedHomeLogoUrl }
+    LaunchedEffect(savedAwayLogoUrl)   { if (awayLogoUrl.isBlank()     && savedAwayLogoUrl.isNotBlank())   awayLogoUrl     = savedAwayLogoUrl }
+    LaunchedEffect(savedHomeRosterCsv) { if (homeRosterLocal.isBlank() && savedHomeRosterCsv.isNotBlank()) homeRosterLocal = savedHomeRosterCsv }
+    LaunchedEffect(savedAwayRosterCsv) { if (awayRosterLocal.isBlank() && savedAwayRosterCsv.isNotBlank()) awayRosterLocal = savedAwayRosterCsv }
 
     Card(
         modifier  = Modifier.fillMaxWidth(),
@@ -167,58 +214,165 @@ private fun ManualGameEntry(
     ) {
         Column(
             modifier = Modifier.padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            Text("Aloita peli", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+
             Text(
-                text       = "Enter Teams",
-                style      = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
+                "Kokoonpano: yksi pelaaja per rivi, numero,nimi",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
             // ── Home team ──────────────────────────────────────────────
+            Text("Kotijoukkue", style = MaterialTheme.typography.labelLarge)
             OutlinedTextField(
                 value         = homeName,
                 onValueChange = { homeName = it },
-                label         = { Text("Home Team") },
+                label         = { Text("Joukkueen nimi") },
                 singleLine    = true,
                 modifier      = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
                 value         = homeLogoUrl,
                 onValueChange = { homeLogoUrl = it },
-                label         = { Text("Home Team Logo URL (optional)") },
+                label         = { Text("Logo URL (valinnainen)") },
                 singleLine    = true,
                 modifier      = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value           = homeRosterLocal,
+                onValueChange   = { homeRosterLocal = it },
+                label           = { Text("Pelaajat CSV (valinnainen)") },
+                placeholder     = { Text("7,Mäkinen\n15,Virtanen") },
+                modifier        = Modifier.fillMaxWidth(),
+                minLines        = 3,
+                maxLines        = 10,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text)
             )
 
             HorizontalDivider()
 
             // ── Away team ──────────────────────────────────────────────
+            Text("Vierasjoukkue", style = MaterialTheme.typography.labelLarge)
             OutlinedTextField(
                 value         = awayName,
                 onValueChange = { awayName = it },
-                label         = { Text("Away Team") },
+                label         = { Text("Joukkueen nimi") },
                 singleLine    = true,
                 modifier      = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
                 value         = awayLogoUrl,
                 onValueChange = { awayLogoUrl = it },
-                label         = { Text("Away Team Logo URL (optional)") },
+                label         = { Text("Logo URL (valinnainen)") },
                 singleLine    = true,
                 modifier      = Modifier.fillMaxWidth()
             )
+            OutlinedTextField(
+                value           = awayRosterLocal,
+                onValueChange   = { awayRosterLocal = it },
+                label           = { Text("Pelaajat CSV (valinnainen)") },
+                placeholder     = { Text("5,Nieminen\n8,Leinonen") },
+                modifier        = Modifier.fillMaxWidth(),
+                minLines        = 3,
+                maxLines        = 10,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text)
+            )
 
             Button(
-                onClick  = { onStart(homeName.trim(), awayName.trim(), homeLogoUrl.trim(), awayLogoUrl.trim()) },
+                onClick  = {
+                    onStart(
+                        homeName.trim(), awayName.trim(),
+                        homeLogoUrl.trim(), awayLogoUrl.trim(),
+                        homeRosterLocal, awayRosterLocal
+                    )
+                },
                 enabled  = homeName.isNotBlank() && awayName.isNotBlank(),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Start Stream")
+                Text("Aloita lähetys")
             }
         }
     }
 }
+
+// ── Torneopal-mode roster card (collapsible) ──────────────────────────────────
+
+@Composable
+private fun RosterCard(
+    expanded: Boolean,
+    homeRosterLocal: String,
+    awayRosterLocal: String,
+    onToggle: () -> Unit,
+    onHomeChange: (String) -> Unit,
+    onAwayChange: (String) -> Unit,
+    onSave: () -> Unit,
+) {
+    Card(
+        modifier  = Modifier.fillMaxWidth(),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            // Header — tap to expand/collapse
+            Row(
+                modifier              = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggle)
+                    .padding(vertical = 6.dp),
+                verticalAlignment     = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Kokoonpanot (pelaajat)", style = MaterialTheme.typography.titleSmall)
+                Icon(
+                    if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Sulje" else "Avaa"
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier            = Modifier.padding(top = 4.dp, bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        "Yksi pelaaja per rivi: numero,nimi  (esim. 7,Mäkinen)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value           = homeRosterLocal,
+                        onValueChange   = onHomeChange,
+                        label           = { Text("Kotijoukkue CSV") },
+                        placeholder     = { Text("7,Mäkinen\n15,Virtanen") },
+                        modifier        = Modifier.fillMaxWidth(),
+                        minLines        = 3,
+                        maxLines        = 10,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text)
+                    )
+                    OutlinedTextField(
+                        value           = awayRosterLocal,
+                        onValueChange   = onAwayChange,
+                        label           = { Text("Vierasjoukkue CSV") },
+                        placeholder     = { Text("5,Nieminen\n8,Leinonen") },
+                        modifier        = Modifier.fillMaxWidth(),
+                        minLines        = 3,
+                        maxLines        = 10,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text)
+                    )
+                    Button(
+                        onClick  = { onSave(); onToggle() },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Tallenna kokoonpanot")
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── Torneopal game card ───────────────────────────────────────────────────────
 
 @Composable
 private fun GameCard(game: Game, onClick: () -> Unit) {

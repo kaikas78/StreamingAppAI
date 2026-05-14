@@ -53,6 +53,7 @@ import androidx.core.graphics.toColorInt
 @Composable
 fun SettingsScreen(
     onNavigateBack: () -> Unit,
+    onNavigateToAdvertisements: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -167,23 +168,23 @@ fun SettingsScreen(
             Text("Team Logos (image URL)", style = MaterialTheme.typography.labelLarge)
             Spacer(Modifier.height(6.dp))
             OutlinedTextField(
-                value = uiState.homeTeamLogoUrl,
+                value         = uiState.homeTeamLogoUrl,
                 onValueChange = { viewModel.onHomeTeamLogoUrlChange(it) },
-                label = { Text("Home team logo URL") },
-                placeholder = { Text("https://example.com/logo.png") },
-                modifier = Modifier.fillMaxWidth(),
+                label         = { Text("Home team logo URL") },
+                placeholder   = { Text("https://example.com/home.png") },
+                modifier      = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                singleLine = true
+                singleLine    = true
             )
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
-                value = uiState.awayTeamLogoUrl,
+                value         = uiState.awayTeamLogoUrl,
                 onValueChange = { viewModel.onAwayTeamLogoUrlChange(it) },
-                label = { Text("Away team logo URL") },
-                placeholder = { Text("https://example.com/logo.png") },
-                modifier = Modifier.fillMaxWidth(),
+                label         = { Text("Away team logo URL") },
+                placeholder   = { Text("https://example.com/away.png") },
+                modifier      = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                singleLine = true
+                singleLine    = true
             )
 
             Spacer(Modifier.height(16.dp))
@@ -249,6 +250,27 @@ fun SettingsScreen(
                 label         = "Text",
                 value         = uiState.goalBannerTextColor,
                 onValueChange = { viewModel.onGoalBannerTextColorChange(it) }
+            )
+
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Banner visibility duration", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "${uiState.goalBannerDurationSeconds} s",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Slider(
+                value        = uiState.goalBannerDurationSeconds.toFloat(),
+                onValueChange = { viewModel.onGoalBannerDurationChange(it.toInt()) },
+                valueRange   = 5f..60f,
+                steps        = 54,   // 5,6,7…60 = 56 values → 54 steps
+                modifier     = Modifier.fillMaxWidth()
             )
 
             Spacer(Modifier.height(24.dp))
@@ -362,10 +384,23 @@ fun SettingsScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
+            Spacer(Modifier.height(24.dp))
+            HorizontalDivider()
+            Spacer(Modifier.height(24.dp))
+
+            Text("Mainokset", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = onNavigateToAdvertisements,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Hallinnoi mainoksia")
+            }
+
             Spacer(Modifier.height(32.dp))
 
             Button(
-                onClick = { viewModel.saveSettings() },
+                onClick  = { viewModel.saveSettings() },
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(if (uiState.isSaved) "Saved!" else "Save Settings")

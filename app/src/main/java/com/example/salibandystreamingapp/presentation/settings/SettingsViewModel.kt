@@ -24,12 +24,16 @@ data class SettingsUiState(
     val goalNotificationEnabled: Boolean = true,
     val goalBannerBgColor: String = "#CC000000",
     val goalBannerTextColor: String = "#FFFFFFFF",
+    val goalBannerDurationSeconds: Int = 15,
     // Game clock
     val maxRoundTimeMinutes: Int = 20,
     val roundDisplayVisible: Boolean = true,
     val clockVisible: Boolean = true,
     // Replay
     val replayDurationSeconds: Int = 10,
+    // Player rosters (CSV: "number,name" per line)
+    val homeTeamRosterCsv: String = "",
+    val awayTeamRosterCsv: String = "",
     val isSaved: Boolean = false
 )
 
@@ -54,13 +58,16 @@ class SettingsViewModel @Inject constructor(
                     awayTeamLogoUrl         = configurationPort.getAwayTeamLogoUrl(),
                     scoreboardBgColor       = configurationPort.getScoreboardBgColor(),
                     scoreboardTextColor     = configurationPort.getScoreboardTextColor(),
-                    goalNotificationEnabled = configurationPort.isGoalNotificationEnabled(),
-                    goalBannerBgColor       = configurationPort.getGoalBannerBgColor(),
-                    goalBannerTextColor     = configurationPort.getGoalBannerTextColor(),
+                    goalNotificationEnabled    = configurationPort.isGoalNotificationEnabled(),
+                    goalBannerBgColor          = configurationPort.getGoalBannerBgColor(),
+                    goalBannerTextColor        = configurationPort.getGoalBannerTextColor(),
+                    goalBannerDurationSeconds  = configurationPort.getGoalBannerDurationSeconds(),
                     maxRoundTimeMinutes     = configurationPort.getMaxRoundTimeMinutes(),
                     roundDisplayVisible     = configurationPort.isRoundDisplayVisible(),
                     clockVisible            = configurationPort.isClockVisible(),
                     replayDurationSeconds   = configurationPort.getReplayDurationSeconds(),
+                    homeTeamRosterCsv      = configurationPort.getHomeTeamRosterCsv(),
+                    awayTeamRosterCsv      = configurationPort.getAwayTeamRosterCsv(),
                 )
             }
         }
@@ -76,10 +83,13 @@ class SettingsViewModel @Inject constructor(
     fun onGoalNotificationEnabledChange(enabled: Boolean) { _uiState.update { it.copy(goalNotificationEnabled = enabled, isSaved = false) } }
     fun onGoalBannerBgColorChange(color: String)          { _uiState.update { it.copy(goalBannerBgColor = color, isSaved = false) } }
     fun onGoalBannerTextColorChange(color: String)        { _uiState.update { it.copy(goalBannerTextColor = color, isSaved = false) } }
+    fun onGoalBannerDurationChange(seconds: Int)          { _uiState.update { it.copy(goalBannerDurationSeconds = seconds, isSaved = false) } }
     fun onMaxRoundTimeChange(minutes: Int)                { _uiState.update { it.copy(maxRoundTimeMinutes = minutes, isSaved = false) } }
     fun onRoundDisplayVisibleChange(visible: Boolean)     { _uiState.update { it.copy(roundDisplayVisible = visible, isSaved = false) } }
     fun onClockVisibleChange(visible: Boolean)            { _uiState.update { it.copy(clockVisible = visible, isSaved = false) } }
     fun onReplayDurationChange(seconds: Int)              { _uiState.update { it.copy(replayDurationSeconds = seconds, isSaved = false) } }
+    fun onHomeTeamRosterCsvChange(csv: String)            { _uiState.update { it.copy(homeTeamRosterCsv = csv, isSaved = false) } }
+    fun onAwayTeamRosterCsvChange(csv: String)            { _uiState.update { it.copy(awayTeamRosterCsv = csv, isSaved = false) } }
 
     fun saveSettings() {
         viewModelScope.launch {
@@ -94,10 +104,13 @@ class SettingsViewModel @Inject constructor(
                 configurationPort.setGoalNotificationEnabled(goalNotificationEnabled)
                 configurationPort.saveGoalBannerBgColor(goalBannerBgColor)
                 configurationPort.saveGoalBannerTextColor(goalBannerTextColor)
+                configurationPort.saveGoalBannerDurationSeconds(goalBannerDurationSeconds)
                 configurationPort.saveMaxRoundTimeMinutes(maxRoundTimeMinutes)
                 configurationPort.setRoundDisplayVisible(roundDisplayVisible)
                 configurationPort.setClockVisible(clockVisible)
                 configurationPort.saveReplayDurationSeconds(replayDurationSeconds)
+                configurationPort.saveHomeTeamRosterCsv(homeTeamRosterCsv)
+                configurationPort.saveAwayTeamRosterCsv(awayTeamRosterCsv)
             }
             _uiState.update { it.copy(isSaved = true) }
         }

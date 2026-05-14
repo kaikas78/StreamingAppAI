@@ -87,6 +87,7 @@ import coil.compose.AsyncImage
 import com.example.salibandystreamingapp.domain.model.Advertisement
 import com.example.salibandystreamingapp.domain.model.Game
 import com.example.salibandystreamingapp.domain.model.GoalEvent
+import com.example.salibandystreamingapp.domain.model.Player
 import com.example.salibandystreamingapp.domain.model.Score
 import com.example.salibandystreamingapp.domain.model.StreamStatus
 import com.example.salibandystreamingapp.presentation.settings.parseHexColor
@@ -252,6 +253,29 @@ fun StreamingScreen(
             )
         }
 
+        // ── Layer 4b: manual goal tracker chip ──────────────────────────────
+        // Phone-screen only — shows a collapsible player-picker for recording
+        // goals manually. Not rendered into the YouTube stream.
+        if (uiState.homeRoster.isNotEmpty() || uiState.awayRoster.isNotEmpty() ||
+            !uiState.torneopalEnabled
+        ) {
+            GoalTrackerChip(
+                expanded         = uiState.goalTrackerExpanded,
+                selectionStep    = uiState.goalSelectionStep,
+                pendingScorer    = uiState.pendingGoalScorer,
+                homeRoster       = uiState.homeRoster,
+                awayRoster       = uiState.awayRoster,
+                onToggleExpanded = viewModel::toggleGoalTracker,
+                onSelectScorer   = viewModel::selectGoalScorer,
+                onSelectPasser   = viewModel::selectGoalPasser,
+                onNoPasser       = viewModel::noGoalPasser,
+                onCancel         = viewModel::cancelGoalSelection,
+                modifier         = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 12.dp, bottom = 140.dp)
+            )
+        }
+
         // ── Layer 5: goal notification banner (phone screen only) ───────────
         if (uiState.goalBannerVisible) {
             GoalBanner(
@@ -375,7 +399,7 @@ private fun AdPreviewOverlay(
             )
         } else {
             AsyncImage(
-                model = ad.imageUrl,
+                model = ad.sourceUri,
                 contentDescription = ad.name,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
@@ -475,10 +499,132 @@ private fun AdControlRow(
     }
 }
 
+// ── Manual goal tracker chip ─────────────────────────────────────────────────
+//
+// Collapsed: small ⚽ button. Expanded: two-step player picker.
+//   Step 1 — SELECTING_SCORER: tap player → becomes pendingScorer
+//   Step 2 — SELECTING_PASSER: tap player OR "Ei syöttäjää" → banner shown
+
+@Composable
+private fun GoalTrackerChip(
+    expanded: Boolean,
+    selectionStep: GoalSelectionStep,
+    pendingScorer: Player?,
+    homeRoster: List<Player>,
+    awayRoster: List<Player>,
+    onToggleExpanded: () -> Unit,
+    onSelectScorer: (Player) -> Unit,
+    onSelectPasser: (Player) -> Unit,
+    onNoPasser: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bgColor   = Color(0xDD000000)
+    val textColor = Color.White
+
+    if (!expanded) {
+        // ── Collapsed: single tap-target ────────────────────────────────
+        FilledTonalIconButton(
+            onClick  = onToggleExpanded,
+            modifier = modifier.size(44.dp)
+        ) {
+            Text("⚽", fontSize = 20.sp)
+        }
+        return
+    }
+
+    // ── Expanded ────────────────────────────────────────────────────────
+    Column(
+        modifier = modifier
+            .background(bgColor, RoundedCornerShape(10.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Header
+        val headerText = when (selectionStep) {
+            GoalSelectionStep.SELECTING_SCORER -> "⚽  Valitse maalin tekijä"
+            GoalSelectionStep.SELECTING_PASSER ->
+                "🎯  Syöttäjä — tekijä: #${pendingScorer?.number} ${pendingScorer?.name}"
+            GoalSelectionStep.IDLE             -> "⚽  Maali"
+        }
+        Text(headerText, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+
+        // Player buttons — home first, then away
+        val allPlayers: List<Pair<String, List<Player>>> = buildList {
+            if (homeRoster.isNotEmpty()) add("Koti" to homeRoster)
+            if (awayRoster.isNotEmpty()) add("Vieras" to awayRoster)
+        }
+
+        for ((teamLabel, roster) in allPlayers) {
+            Text(
+                teamLabel,
+                color    = textColor.copy(alpha = 0.55f),
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            // Wrap player buttons in a flow-like Row grid (fixed 4 per row)
+            roster.chunked(4).forEach { rowPlayers ->
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (player in rowPlayers) {
+                        val isScorerSelected = selectionStep == GoalSelectionStep.SELECTING_PASSER &&
+                            player.number == pendingScorer?.number
+                        FilledTonalButton(
+                            onClick  = {
+                                when (selectionStep) {
+                                    GoalSelectionStep.SELECTING_SCORER -> onSelectScorer(player)
+                                    GoalSelectionStep.SELECTING_PASSER -> if (!isScorerSelected) onSelectPasser(player)
+                                    else                               -> Unit
+                                }
+                            },
+                            enabled  = !isScorerSelected,
+                            modifier = Modifier.width(62.dp),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                                horizontal = 4.dp, vertical = 4.dp
+                            )
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    "#${player.number}",
+                                    fontSize   = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines   = 1
+                                )
+                                Text(
+                                    player.name.split(" ").last(), // surname only
+                                    fontSize = 8.sp,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom action row
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (selectionStep == GoalSelectionStep.SELECTING_PASSER) {
+                OutlinedButton(
+                    onClick  = onNoPasser,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Ei syöttäjää", color = textColor, fontSize = 11.sp)
+                }
+            }
+            OutlinedButton(
+                onClick  = onCancel,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Peruuta", color = textColor.copy(alpha = 0.7f), fontSize = 11.sp)
+            }
+        }
+    }
+}
+
 // ── Goal notification banner ──────────────────────────────────────────────────
 //
 // Shown for 30 s after a score change. Displays:
-//   GOAL!
+//   MAALI!
 //   #7  Mäkinen  (#15 Virtanen)     ← assist in parentheses if available
 //
 // When Torneopal is disabled (manual score mode) the player line is omitted.
@@ -501,7 +647,7 @@ private fun GoalBanner(
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
-                text = "GOAL!",
+                text = "MAALI!",
                 color = textColor,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.ExtraBold,

@@ -148,7 +148,9 @@ fun OverlaySettingsScreen(
                                         Advertisement(
                                             id              = UUID.randomUUID().toString(),
                                             name            = newAdName.trim(),
-                                            imageUrl        = newAdUrl.trim(),
+                                            sourceUri       = newAdUrl.trim(),
+                                            mediaType       = "IMAGE",
+                                            pageIndex       = 0,
                                             durationSeconds = 30,
                                             order           = uiState.advertisements.size
                                         )
@@ -185,7 +187,7 @@ fun OverlaySettingsScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(ad.name, style = MaterialTheme.typography.bodyMedium)
                                 Text(
-                                    ad.imageUrl,
+                                    ad.sourceUri,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1
