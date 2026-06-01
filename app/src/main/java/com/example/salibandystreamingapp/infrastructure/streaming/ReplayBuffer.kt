@@ -39,8 +39,10 @@ class ReplayBuffer(private val maxDurationMs: Long = 20_000L) {
         val lastUs     = packets.last { it.isVideo }.timestampUs
         val windowStart = lastUs - windowUs
 
-        // Find the last key frame at or after windowStart so we always start clean.
-        val keyFrameIdx = packets.indexOfLast { it.isVideo && it.isKeyFrame && it.timestampUs >= windowStart }
+        // Find the FIRST key frame at or after windowStart so the replay covers the
+        // full requested window. indexOfLast would pick the latest key frame inside
+        // the window, giving only a very short clip near the end of the buffer.
+        val keyFrameIdx = packets.indexOfFirst { it.isVideo && it.isKeyFrame && it.timestampUs >= windowStart }
         if (keyFrameIdx < 0) return@read emptyList()
 
         val keyFrameUs = packets[keyFrameIdx].timestampUs

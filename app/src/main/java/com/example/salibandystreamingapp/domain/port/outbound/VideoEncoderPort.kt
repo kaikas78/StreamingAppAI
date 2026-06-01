@@ -28,4 +28,12 @@ interface VideoEncoderPort {
      * Available after [configure], null before that.
      */
     fun getInputSurface(): Surface?
+
+    /**
+     * Ask the encoder to produce an IDR (key) frame as soon as possible.
+     * Call this immediately before the live stream resumes after a replay so
+     * that YouTube can decode the first live frame without waiting for the next
+     * natural key-frame interval.
+     */
+    fun requestKeyFrame()
 }

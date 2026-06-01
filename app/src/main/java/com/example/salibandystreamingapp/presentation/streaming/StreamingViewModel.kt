@@ -49,6 +49,12 @@ private const val GOAL_BANNER_DEFAULT_DISMISS_MS = 15_000L
 /** How long to wait for the RTMP handshake before giving up. */
 private const val CONNECTION_TIMEOUT_MS = 20_000L
 
+/** First reconnect attempt fires after this delay. */
+private const val RECONNECT_INITIAL_DELAY_MS = 3_000L
+
+/** Reconnect delay is doubled on each failure up to this cap. */
+private const val RECONNECT_MAX_DELAY_MS = 30_000L
+
 @HiltViewModel
 class StreamingViewModel @Inject constructor(
     private val startStreamUseCase: StartStreamUseCase,
@@ -76,6 +82,25 @@ class StreamingViewModel @Inject constructor(
 
     /** Cancels the running replay and resumes live publishing. */
     private var replayJob: Job? = null
+
+    /**
+     * False while a live session is active; true when the user explicitly
+     * stops the stream.  Used to suppress auto-reconnect during manual stop.
+     */
+    @Volatile private var isManualStop = true
+
+    /** The RTMP endpoint of the active (or most recent) stream session. */
+    private var activeRtmpTarget: RtmpTarget? = null
+
+    /** Pending reconnect attempt — cancelled on manual stop or on new connection. */
+    private var reconnectJob: Job? = null
+
+    /**
+     * Current reconnect back-off delay.  Starts at [RECONNECT_INITIAL_DELAY_MS],
+     * doubles on every failed attempt, and is capped at [RECONNECT_MAX_DELAY_MS].
+     * Reset to the initial value whenever the stream reaches [StreamStatus.Live].
+     */
+    private var reconnectDelayMs = RECONNECT_INITIAL_DELAY_MS
 
     /** Ticks the game clock every second while the period is in progress. */
     private var clockJob: Job? = null
@@ -231,6 +256,9 @@ class StreamingViewModel @Inject constructor(
             }
 
             val target = RtmpTarget(url = "rtmp://a.rtmp.youtube.com/live2", streamKey = streamKey)
+            activeRtmpTarget  = target
+            isManualStop      = false
+            reconnectDelayMs  = RECONNECT_INITIAL_DELAY_MS
             val overlayConfig = configurationPort.getDefaultOverlayConfig()
 
             startStreamUseCase.execute(game, target, overlayConfig)
@@ -307,8 +335,20 @@ class StreamingViewModel @Inject constructor(
                                         ads                 = st.availableAds,
                                         roundDisplayVisible = st.roundDisplayVisible,
                                         clockVisible        = st.clockVisible,
+                                        bgColorHex          = st.scoreboardBgColor,
+                                        textColorHex        = st.scoreboardTextColor,
                                     )
                                 )
+                            }
+
+                            // Re-push the advertisement if it was visible before stream
+                            // start (or on a stream restart after release() cleared the
+                            // GL state). Without this the phone shows the ad but the
+                            // stream does not — the GL compositor resets showAd=false on
+                            // every release(), so we must explicitly restore the state.
+                            val currentAd = st.selectedAd
+                            if (st.adVisible && currentAd != null) {
+                                overlayRendererPort.updateAdvertisement(currentAd)
                             }
                         }.isSuccess
 
@@ -348,11 +388,15 @@ class StreamingViewModel @Inject constructor(
                         .catch { }
                         .launchIn(viewModelScope)
 
-                    // Feed audio packets into the replay buffer and gate during replay.
+                    // Audio always flows to the publisher — never gated.
+                    // Gating audio during a video replay causes YouTube to flag
+                    // "too low packets" because the audio track goes silent.
+                    // The replay sends its own (pre-recorded) audio in a burst
+                    // at the start, so live audio continuing in parallel is fine.
                     audioEncoderPort.encodedPackets
                         .onEach { packet ->
                             replayBuffer.add(packet)
-                            if (!isReplayingFlag) streamPublisherPort.publish(packet)
+                            streamPublisherPort.publish(packet)
                         }
                         .catch { }
                         .launchIn(viewModelScope)
@@ -368,23 +412,42 @@ class StreamingViewModel @Inject constructor(
     }
 
     fun stopStream() {
-        val sessionId = _uiState.value.session?.id ?: return
+        // Disable auto-reconnect immediately, before the coroutine runs, so
+        // the connectionStatus observer cannot schedule a reconnect in the gap
+        // between now and when the coroutine reaches streamPublisherPort.disconnect().
+        isManualStop = true
+        reconnectJob?.cancel()
+        reconnectJob = null
         viewModelScope.launch {
-            stopStreamUseCase.execute(sessionId)
-                .onSuccess {
-                    stopClock()
-                    replayJob?.cancel()
-                    replayJob = null
-                    isReplayingFlag = false
-                    replayBuffer.clear()
-                    audioEncoderPort.stop()
-                    overlayRendererPort.release()
-                    _uiState.update { it.copy(streamStatus = StreamStatus.Stopped, session = null, isReplaying = false) }
-                    // Encoder is now stopped; restart camera with preview surface only
-                    // so the operator can see a live view while the stream is down.
-                    previewSurface?.let { videoCapturePort.startPreview(it) }
-                }
-                .onFailure { error -> _uiState.update { it.copy(errorMessage = error.message) } }
+            val sessionId = _uiState.value.session?.id
+            // If there is a proper session, ask the use case to stop it cleanly.
+            // If the session is missing (e.g. ViewModel was recreated after back navigation
+            // while the RTMP publisher singleton is still connected), we still perform
+            // the full hardware and state teardown so the UI can go live again.
+            if (sessionId != null) {
+                stopStreamUseCase.execute(sessionId)
+                    .onFailure { error -> _uiState.update { it.copy(errorMessage = error.message) } }
+            }
+            // Always clean up regardless of session presence
+            stopClock()
+            replayJob?.cancel()
+            replayJob = null
+            isReplayingFlag = false
+            replayBuffer.clear()
+            audioEncoderPort.stop()
+            overlayRendererPort.release()
+            streamPublisherPort.disconnect()
+            connectionTimeoutJob?.cancel()
+            connectionTimeoutJob = null
+            _uiState.update {
+                it.copy(
+                    streamStatus = StreamStatus.Idle,
+                    session      = null,
+                    isReplaying  = false,
+                    clockRunning = false,
+                )
+            }
+            previewSurface?.let { videoCapturePort.startPreview(it) }
         }
     }
 
@@ -566,40 +629,62 @@ class StreamingViewModel @Inject constructor(
             return
         }
 
+        // ── Pre-compute everything before touching the live gate ─────────
+        // Any work done AFTER isReplayingFlag = true creates a gap where no
+        // video reaches YouTube. Prepare all values here first.
+        val videoPackets = packets.filter { it.isVideo }
+        if (videoPackets.isEmpty()) return
+
+        val ONE_FRAME_US   = 33_333L
+        val firstVideoUs   = videoPackets.first().timestampUs
+        val lastVideoUs    = videoPackets.last().timestampUs
+        val clipDurationUs = (lastVideoUs - firstVideoUs).coerceAtLeast(1L)
+        // Never deliver more than the configured window of video.
+        val capUs          = durationMs * 1_000L
+        // Shift replay timestamps to start ONE_FRAME after the last buffered live frame.
+        val videoOffset    = lastVideoUs - firstVideoUs + ONE_FRAME_US
+
         replayJob?.cancel()
         replayJob = viewModelScope.launch {
+            // Gate live video NOW — immediately followed by the first replay packet.
             isReplayingFlag = true
             _uiState.update { it.copy(isReplaying = true, replayProgress = 0f) }
 
-            // Restamp: shift all packets so the first one follows the last live frame.
-            // ONE_FRAME_US (≈33 ms at 30 fps) keeps the timeline gap natural.
-            val ONE_FRAME_US    = 33_333L
-            val firstPacketUs   = packets.first().timestampUs
-            // lastLiveTimestampUs = the latest video packet the encoder has produced.
-            // We approximate it from the buffer's most recent video packet.
-            val lastLiveUs      = replayBuffer.snapshot(0L).lastOrNull()?.timestampUs
-                ?: packets.last().timestampUs
-            val timestampOffset = lastLiveUs - firstPacketUs + ONE_FRAME_US
+            // ── Send replay VIDEO only, wall-clock timed ──────────────────
+            // Audio is NOT replayed from the buffer. Live mic audio already
+            // flows through continuously (it is never gated), so the viewer
+            // hears the commentator over the replay — standard sports practice.
+            // Sending pre-recorded audio as a burst previously caused YouTube
+            // to stall waiting for video to catch up to the advanced audio.
+            val replayStartMs = System.currentTimeMillis()
 
-            val totalDurationUs = packets.last().timestampUs - firstPacketUs
-            var prevOriginalUs  = firstPacketUs
+            for (packet in videoPackets) {
+                val packetOffsetUs = packet.timestampUs - firstVideoUs
+                if (packetOffsetUs > capUs) break        // hard duration cap
 
-            for (packet in packets) {
-                // Delay proportional to the gap between consecutive packet timestamps
-                // so the replay plays back at the original recorded speed.
-                val gapUs = (packet.timestampUs - prevOriginalUs).coerceAtLeast(0L)
-                if (gapUs > 0L) delay(gapUs / 1_000L)
-                prevOriginalUs = packet.timestampUs
+                val targetMs  = packetOffsetUs / 1_000L
+                val elapsedMs = System.currentTimeMillis() - replayStartMs
+                val waitMs    = targetMs - elapsedMs
+                if (waitMs > 0L) delay(waitMs)
 
-                val restamped = packet.copy(timestampUs = packet.timestampUs + timestampOffset)
-                streamPublisherPort.publish(restamped)
+                streamPublisherPort.publish(
+                    packet.copy(timestampUs = packet.timestampUs + videoOffset)
+                )
 
-                // Update progress for the UI indicator.
-                val elapsedUs   = (packet.timestampUs - firstPacketUs).toFloat()
-                val progressVal = if (totalDurationUs > 0) (elapsedUs / totalDurationUs).coerceIn(0f, 1f) else 1f
-                _uiState.update { it.copy(replayProgress = progressVal) }
+                val progress = (packetOffsetUs.toFloat() / clipDurationUs.toFloat()).coerceIn(0f, 1f)
+                _uiState.update { it.copy(replayProgress = progress) }
             }
 
+            // ── Handoff back to live ──────────────────────────────────────
+            // 1. Ask the encoder to produce an IDR on the very next frame.
+            //    Without this, YouTube stalls waiting for the next natural
+            //    key-frame (up to KEY_FRAME_INTERVAL = 2 s away).
+            videoEncoderPort.requestKeyFrame()
+            // 2. Re-arm the publisher's IDR gate so it drops any delta frames
+            //    that arrive before the requested IDR is ready.
+            streamPublisherPort.armKeyFrameGate()
+            // 3. Release the live video gate — the first IDR passes through;
+            //    all preceding delta frames are silently discarded.
             isReplayingFlag = false
             _uiState.update { it.copy(isReplaying = false, replayProgress = 0f) }
         }
@@ -621,9 +706,11 @@ class StreamingViewModel @Inject constructor(
 
     override fun onCleared() {
         super.onCleared()
+        replayBuffer.clear()            // prevents stale packets from bleeding into next session
         videoCapturePort.stopPreview()
-        audioEncoderPort.stop()        // safety net: release mic if stream was never stopped
-        overlayRendererPort.release()  // safety net: release GL resources if not already done
+        audioEncoderPort.stop()
+        overlayRendererPort.release()
+        viewModelScope.launch { streamPublisherPort.disconnect() }
     }
 
     // ── Private helpers ───────────────────────────────────────────────────
@@ -708,6 +795,8 @@ class StreamingViewModel @Inject constructor(
                 ads                 = st.availableAds,
                 roundDisplayVisible = st.roundDisplayVisible,
                 clockVisible        = st.clockVisible,
+                bgColorHex          = st.scoreboardBgColor,
+                textColorHex        = st.scoreboardTextColor,
             )
         )
     }
@@ -740,9 +829,14 @@ class StreamingViewModel @Inject constructor(
                 _uiState.update { it.copy(streamStatus = status) }
                 when (status) {
                     is StreamStatus.Live -> {
-                        // Connection established — kill the timeout watchdog.
+                        // Connection established — kill the timeout watchdog, clear any
+                        // pending reconnect, and reset the back-off so the next failure
+                        // starts fresh from the shortest delay.
                         connectionTimeoutJob?.cancel()
                         connectionTimeoutJob = null
+                        reconnectJob?.cancel()
+                        reconnectJob = null
+                        reconnectDelayMs = RECONNECT_INITIAL_DELAY_MS
                     }
                     is StreamStatus.Error -> {
                         // Connection failed — kill the timeout watchdog and surface the
@@ -750,15 +844,56 @@ class StreamingViewModel @Inject constructor(
                         connectionTimeoutJob?.cancel()
                         connectionTimeoutJob = null
                         _uiState.update { it.copy(errorMessage = status.message) }
+                        // Auto-reconnect if this was not a manual stop and a session is
+                        // still active (i.e. the user hasn't pressed Stop Stream).
+                        if (!isManualStop && _uiState.value.session != null) {
+                            scheduleReconnect()
+                        }
                     }
                     is StreamStatus.Stopped -> {
                         connectionTimeoutJob?.cancel()
                         connectionTimeoutJob = null
+                        // StreamStatus.Stopped is emitted both on explicit disconnect()
+                        // calls (isManualStop = true) and on unexpected network drops
+                        // (isManualStop = false).  Only reconnect in the latter case.
+                        if (!isManualStop && _uiState.value.session != null) {
+                            scheduleReconnect()
+                        }
                     }
                     else -> Unit
                 }
             }
             .catch { }
             .launchIn(viewModelScope)
+    }
+
+    /**
+     * Schedule an RTMP reconnect attempt after an exponential back-off delay.
+     *
+     * The delay starts at [RECONNECT_INITIAL_DELAY_MS] and doubles on every
+     * consecutive failure, capped at [RECONNECT_MAX_DELAY_MS].  The counter is
+     * reset when the stream successfully reaches [StreamStatus.Live].
+     *
+     * The ViewModel's streamStatus is set to [StreamStatus.Connecting] immediately
+     * so the UI shows the reconnecting state right away rather than waiting for
+     * the back-off delay to elapse.
+     */
+    private fun scheduleReconnect() {
+        reconnectJob?.cancel()
+        val delay = reconnectDelayMs
+        // Double the delay for the next attempt, capped at the maximum.
+        reconnectDelayMs = (reconnectDelayMs * 2).coerceAtMost(RECONNECT_MAX_DELAY_MS)
+        reconnectJob = viewModelScope.launch {
+            _uiState.update { it.copy(streamStatus = StreamStatus.Connecting) }
+            delay(delay)
+            // Re-check the flag after the delay — the user may have pressed Stop
+            // Stream while we were waiting.
+            if (isManualStop) return@launch
+            val target = activeRtmpTarget ?: return@launch
+            // Re-arm the key-frame gate: the encoder is still running, so the next
+            // IDR it produces will be the first video packet on the new connection.
+            streamPublisherPort.armKeyFrameGate()
+            streamPublisherPort.connect(target)
+        }
     }
 }

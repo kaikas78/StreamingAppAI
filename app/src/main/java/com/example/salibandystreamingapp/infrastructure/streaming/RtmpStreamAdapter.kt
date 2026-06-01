@@ -105,6 +105,16 @@ class RtmpStreamAdapter @Inject constructor(
 
     private val rtmpClient: RtmpClient by lazy { RtmpClient(connectChecker) }
 
+    /**
+     * Reusable [MediaCodec.BufferInfo] for [publish].
+     *
+     * [publish] is called on the video-encoder callback thread or the audio
+     * encoding coroutine — both single-threaded — so sharing one instance is safe
+     * and avoids allocating a new object for every encoded frame (~30/s video +
+     * ~100/s audio = hundreds of short-lived objects per second without pooling).
+     */
+    private val publishBufferInfo = MediaCodec.BufferInfo()
+
     override suspend fun connect(target: RtmpTarget): Result<Unit> {
         return try {
             rtmpClient.connect("${target.url}/${target.streamKey}")
@@ -152,6 +162,15 @@ class RtmpStreamAdapter @Inject constructor(
         }
     }
 
+    /**
+     * Re-arm the key-frame gate so delta frames are dropped until the next IDR.
+     * Used when resuming live video after a replay so YouTube always receives a
+     * decodeable frame first — without waiting for the next natural key-frame.
+     */
+    override fun armKeyFrameGate() {
+        if (connected) waitingForKeyFrame = true
+    }
+
     override fun publish(packet: EncodedPacket) {
         if (!connected) return
 
@@ -162,18 +181,19 @@ class RtmpStreamAdapter @Inject constructor(
             waitingForKeyFrame = false
         }
 
+        // Reuse the pre-allocated BufferInfo and wrap packet.data without copying.
+        // ByteBuffer.wrap() is a zero-copy view; BufferInfo is reused to eliminate
+        // per-frame object allocation at 30 fps video + ~100 fps audio.
         val buffer = ByteBuffer.wrap(packet.data)
-        val info = MediaCodec.BufferInfo().apply {
-            offset             = 0
-            size               = packet.data.size
-            presentationTimeUs = packet.timestampUs
-            flags              = if (packet.isKeyFrame) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
-        }
+        publishBufferInfo.offset             = 0
+        publishBufferInfo.size               = packet.data.size
+        publishBufferInfo.presentationTimeUs = packet.timestampUs
+        publishBufferInfo.flags              = if (packet.isKeyFrame) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
 
         if (packet.isVideo) {
-            rtmpClient.sendVideo(buffer, info)
+            rtmpClient.sendVideo(buffer, publishBufferInfo)
         } else {
-            rtmpClient.sendAudio(buffer, info)
+            rtmpClient.sendAudio(buffer, publishBufferInfo)
         }
     }
 }

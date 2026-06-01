@@ -8,7 +8,6 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import com.example.salibandystreamingapp.domain.model.Period
 import com.example.salibandystreamingapp.domain.model.ScoreboardState
-import androidx.core.graphics.createBitmap
 
 /**
  * Renders the scoreboard as a [Bitmap] that the OpenGL compositor uploads as
@@ -17,68 +16,71 @@ import androidx.core.graphics.createBitmap
  * Layout (left → right):
  *   HOME  │  score  │  AWAY  │  Erä N  MM:SS
  *
- * The board is wider than the original (560 px) so the period + clock fit
- * on the same row without overlap.
+ * Colors are driven by [ScoreboardState.bgColorHex] and [ScoreboardState.textColorHex]
+ * so the user's Settings choices are reflected in the actual stream.
  */
 class ScoreboardRenderer(
     private val width: Int  = 560,
     private val height: Int = 72
 ) {
-    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(210, 0, 0, 0)
-    }
-    private val scorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color     = Color.WHITE
+    // Paints are recreated per render with the state's colors, so we keep
+    // them as lateinit fields to avoid allocating new objects every frame.
+    private val bgPaint       = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val scorePaint    = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize  = 40f
         typeface  = Typeface.DEFAULT_BOLD
         textAlign = Paint.Align.CENTER
     }
-    private val teamPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color    = Color.LTGRAY
+    private val teamPaint     = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = 26f
         typeface = Typeface.DEFAULT_BOLD
     }
-    // "Erä N" label
     private val periodLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color     = Color.WHITE
-        textSize  = 22f
-        typeface  = Typeface.DEFAULT_BOLD
-        textAlign = Paint.Align.RIGHT
+        textSize   = 22f
+        typeface   = Typeface.DEFAULT_BOLD
+        textAlign  = Paint.Align.LEFT
     }
-    // "MM:SS" clock
-    private val clockPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color     = Color.WHITE
+    private val clockPaint    = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize  = 22f
         typeface  = Typeface.MONOSPACE
         textAlign = Paint.Align.LEFT
     }
-    // Thin divider between score area and period/clock area
-    private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color       = Color.argb(120, 255, 255, 255)
+    private val dividerPaint  = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         strokeWidth = 1.5f
     }
 
+    // Reusable geometry objects — allocated once so render() doesn't create
+    // short-lived heap objects on every clock tick (30+ calls per minute).
+    private val bgRect      = RectF(0f, 0f, width.toFloat(), height.toFloat())
+    private val awayBounds  = android.graphics.Rect()
+
     fun render(state: ScoreboardState): Bitmap {
-        val bm     = createBitmap(width, height)
+        val bgColor   = parseHexColor(state.bgColorHex,   Color.argb(204, 0, 0, 0))
+        val textColor = parseHexColor(state.textColorHex, Color.WHITE)
+
+        // Update paint colors with the user-configured values
+        bgPaint.color          = bgColor
+        scorePaint.color       = textColor
+        teamPaint.color        = textColor
+        periodLabelPaint.color = textColor
+        clockPaint.color       = textColor
+        dividerPaint.color     = Color.argb(120,
+            Color.red(textColor), Color.green(textColor), Color.blue(textColor))
+
+        val bm     = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bm)
+        val midY   = height / 2f
 
-        // Background
-        canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), 12f, 12f, bgPaint)
-
-        val midY = height / 2f
+        canvas.drawRoundRect(bgRect, 12f, 12f, bgPaint)
 
         // ── Score section (left 370 px) ──────────────────────────────────
         val scoreAreaRight = 370f
 
-        // Home team name — left-aligned
         canvas.drawText(state.homeTeam.shortName, 16f, midY + teamPaint.textSize / 3f, teamPaint)
 
-        // Score centred in score area
         val scoreText = "${state.score.homeGoals}  –  ${state.score.awayGoals}"
         canvas.drawText(scoreText, scoreAreaRight / 2f, midY + scorePaint.textSize / 3f, scorePaint)
 
-        // Away team name — right-aligned inside score area
-        val awayBounds = android.graphics.Rect()
         teamPaint.getTextBounds(state.awayTeam.shortName, 0, state.awayTeam.shortName.length, awayBounds)
         canvas.drawText(
             state.awayTeam.shortName,
@@ -87,7 +89,7 @@ class ScoreboardRenderer(
             teamPaint
         )
 
-        // Only draw the right-hand section if at least one of the flags is on
+        // ── Period + clock section (right 190 px) ─────────────────────────
         val showRound = state.roundDisplayVisible
         val showClock = state.clockVisible
 
@@ -98,7 +100,6 @@ class ScoreboardRenderer(
             val gapPx      = 6f
             val textY      = midY + periodLabelPaint.textSize / 3f
 
-            // Build the strings to display based on visibility flags
             val periodText = if (showRound) periodLabel(state.score.period) else ""
             val clockText  = if (showClock) formatClock(state.score.gameTimeSeconds) else ""
 
@@ -118,7 +119,7 @@ class ScoreboardRenderer(
                 clockText.isNotEmpty() -> {
                     clockPaint.textAlign = Paint.Align.CENTER
                     canvas.drawText(clockText, sectionMid, textY, clockPaint)
-                    clockPaint.textAlign = Paint.Align.LEFT  // reset
+                    clockPaint.textAlign = Paint.Align.LEFT
                 }
             }
         }
@@ -132,14 +133,21 @@ class ScoreboardRenderer(
         is Period.InProgress   -> "Erä ${period.number}"
         is Period.Intermission -> "Tauko"
         is Period.Finished     -> "Loppu"
-        is Period.NotStarted   -> "Erä 1"   // show default so the overlay isn't blank
+        is Period.NotStarted   -> "Erä 1"
     }
 
-    /** Format seconds as "M:SS" or "MM:SS". */
     private fun formatClock(totalSeconds: Int): String {
-        if (totalSeconds < 0) return "0:00"
-        val minutes = totalSeconds / 60
-        val seconds = totalSeconds % 60
-        return "%d:%02d".format(minutes, seconds)
+        val s = totalSeconds.coerceAtLeast(0)
+        return "%d:%02d".format(s / 60, s % 60)
+    }
+
+    /**
+     * Parse an ARGB hex string (#AARRGGBB or #RRGGBB) into an Android color int.
+     * Falls back to [default] if parsing fails.
+     */
+    private fun parseHexColor(hex: String, default: Int): Int = try {
+        Color.parseColor(hex.trim())
+    } catch (_: Exception) {
+        default
     }
 }

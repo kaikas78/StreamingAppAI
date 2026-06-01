@@ -1177,8 +1177,8 @@ private fun StreamStatusDot(status: StreamStatus) {
 
 private fun streamStatusText(status: StreamStatus): String = when (status) {
     is StreamStatus.Idle       -> "Ready to stream"
-    is StreamStatus.Connecting -> "Connecting to YouTube..."
+    is StreamStatus.Connecting -> "Connecting to YouTube…"
     is StreamStatus.Live       -> "● LIVE"
-    is StreamStatus.Error      -> "Error (retry ${status.retryCount}): ${status.message}"
+    is StreamStatus.Error      -> "Connection lost — reconnecting… (${status.message})"
     is StreamStatus.Stopped    -> "Stream stopped"
 }

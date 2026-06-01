@@ -25,5 +25,13 @@ interface StreamPublisherPort {
      */
     fun setAudioInfo(sampleRate: Int, isStereo: Boolean)
 
+    /**
+     * Re-arm the IDR key-frame gate so the publisher drops all incoming video
+     * packets until the next IDR frame arrives. Call this immediately before
+     * resuming live video after a replay segment, so YouTube only receives a
+     * fully self-contained frame as the first live video packet.
+     */
+    fun armKeyFrameGate()
+
     val connectionStatus: Flow<StreamStatus>
 }

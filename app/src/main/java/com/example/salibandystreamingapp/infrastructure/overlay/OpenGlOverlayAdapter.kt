@@ -19,6 +19,10 @@ import com.example.salibandystreamingapp.domain.model.Advertisement
 import com.example.salibandystreamingapp.domain.model.GoalEvent
 import com.example.salibandystreamingapp.domain.model.ScoreboardState
 import com.example.salibandystreamingapp.domain.port.outbound.OverlayRendererPort
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
@@ -81,6 +85,22 @@ class OpenGlOverlayAdapter @Inject constructor(
     private var scoreboardVbo   = 0
     private var adVbo           = 0
     private var goalBannerVbo   = 0
+
+    // ── Cached GL attribute / uniform locations ───────────────────────────
+    // glGetAttribLocation / glGetUniformLocation are called every frame if not
+    // cached.  Querying them once after shader compilation and storing the
+    // results here eliminates ~6 driver round-trips per rendered frame.
+    private var oesPosLoc   = -1   // oesProgram  – aPosition
+    private var oesTcLoc    = -1   // oesProgram  – aTexCoord
+    private var oesMatLoc   = -1   // oesProgram  – uTexMatrix
+    private var oesRotLoc   = -1   // oesProgram  – uRotMatrix
+    private var oesSmpLoc   = -1   // oesProgram  – uTexture
+    private var ovPosLoc    = -1   // overlayProgram – aPosition
+    private var ovTcLoc     = -1   // overlayProgram – aTexCoord
+    private var ovSmpLoc    = -1   // overlayProgram – uTexture
+
+    /** Coroutine scope for IO-bound ad bitmap loading (avoids bare Thread). */
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     // ── Frame / overlay state  (GL-thread only) ───────────────────────────
     private var pendingScoreboardBitmap  : Bitmap? = null
@@ -145,8 +165,8 @@ class OpenGlOverlayAdapter @Inject constructor(
             glHandler.post { showAd = false }
             return
         }
-        // Download on a plain thread; upload on the GL thread.
-        Thread {
+        // Load on the shared IO thread pool; upload on the GL thread.
+        ioScope.launch {
             val bitmap = localAdRenderer.loadBitmap(ad)
             glHandler.post {
                 if (bitmap != null) {
@@ -154,7 +174,7 @@ class OpenGlOverlayAdapter @Inject constructor(
                 }
                 showAd = (bitmap != null)
             }
-        }.start()
+        }
     }
 
     /**
@@ -246,13 +266,24 @@ class OpenGlOverlayAdapter @Inject constructor(
             showAd             = false
             showGoalBanner     = false
             pendingScoreboardBitmap?.recycle(); pendingScoreboardBitmap = null
+            // Clear the ad bitmap reference BEFORE releasing the cache so the
+            // next renderOneFrame() call never touches a recycled bitmap.
             pendingAdBitmap = null
             pendingGoalBannerBitmap?.recycle(); pendingGoalBannerBitmap = null
             Matrix.setIdentityM(oesGeoRotMatrix, 0)
             frameWidth  = 0
             frameHeight = 0
+            // Invalidate cached GL locations so doInitialize() re-queries them.
+            oesPosLoc = -1; oesTcLoc = -1; oesMatLoc = -1; oesRotLoc = -1; oesSmpLoc = -1
+            ovPosLoc  = -1; ovTcLoc  = -1; ovSmpLoc  = -1
+            // Release the ad bitmap cache here, inside the GL-thread post, so it
+            // runs strictly after pendingAdBitmap = null.  Calling it outside the
+            // post (as before) created a race: the bitmap could be recycled while
+            // a background load Thread had already obtained a reference to it and
+            // was about to assign it to pendingAdBitmap, causing texImage2D to
+            // operate on a recycled Bitmap and crash the GL thread.
+            localAdRenderer.release()
         }
-        localAdRenderer.release()
     }
 
     // ── GL initialisation (runs on glThread) ──────────────────────────────
@@ -321,9 +352,20 @@ class OpenGlOverlayAdapter @Inject constructor(
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T,     GLES20.GL_CLAMP_TO_EDGE)
         }
 
-        // 7. Compile shader programs
+        // 7. Compile shader programs and cache attribute / uniform locations.
+        //    Querying locations every frame adds 6 driver calls at 30 fps.
+        //    Caching them here makes renderOneFrame() zero-query.
         oesProgram     = buildProgram(OES_VERT,     OES_FRAG)
         overlayProgram = buildProgram(OVERLAY_VERT, OVERLAY_FRAG)
+
+        oesPosLoc  = GLES20.glGetAttribLocation (oesProgram,     "aPosition")
+        oesTcLoc   = GLES20.glGetAttribLocation (oesProgram,     "aTexCoord")
+        oesMatLoc  = GLES20.glGetUniformLocation(oesProgram,     "uTexMatrix")
+        oesRotLoc  = GLES20.glGetUniformLocation(oesProgram,     "uRotMatrix")
+        oesSmpLoc  = GLES20.glGetUniformLocation(oesProgram,     "uTexture")
+        ovPosLoc   = GLES20.glGetAttribLocation (overlayProgram, "aPosition")
+        ovTcLoc    = GLES20.glGetAttribLocation (overlayProgram, "aTexCoord")
+        ovSmpLoc   = GLES20.glGetUniformLocation(overlayProgram, "uTexture")
 
         // 8. Pre-compute the OES quad geometry rotation matrix.
         //    We rotate the *vertex positions* (not the texture coords) so the
@@ -367,10 +409,23 @@ class OpenGlOverlayAdapter @Inject constructor(
         st.updateTexImage()
         st.getTransformMatrix(oesTexMatrix)
 
-        // Upload any pending overlay bitmaps
+        // Upload any pending overlay bitmaps.
+        //
+        // Scoreboard and goal-banner are fixed-size overlays: use texImage2D only
+        // on the first upload (to allocate GPU memory) and texSubImage2D for every
+        // subsequent update.  texSubImage2D reuses the existing GPU allocation, which
+        // avoids the stall that texImage2D causes when it tears down and recreates
+        // the texture object — saving a few milliseconds per scoreboard clock tick.
+        //
+        // The ad texture is variable-size (arbitrary images), so it always uses
+        // texImage2D.
         pendingScoreboardBitmap?.let { bmp ->
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, scoreboardTexId)
-            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            if (!scoreboardUploaded) {
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            } else {
+                GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bmp)
+            }
             bmp.recycle()
             pendingScoreboardBitmap = null
             scoreboardUploaded = true
@@ -384,7 +439,11 @@ class OpenGlOverlayAdapter @Inject constructor(
         }
         pendingGoalBannerBitmap?.let { bmp ->
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, goalBannerTexId)
-            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            if (!goalBannerUploaded) {
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            } else {
+                GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bmp)
+            }
             bmp.recycle()
             pendingGoalBannerBitmap = null
             goalBannerUploaded = true
@@ -393,41 +452,35 @@ class OpenGlOverlayAdapter @Inject constructor(
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
         // ── Pass 1: draw camera full-screen (OES texture) ────────────────
+        // Attribute/uniform locations are cached in doInitialize() — no per-frame
+        // driver query overhead here.
         GLES20.glUseProgram(oesProgram)
-        val posLoc  = GLES20.glGetAttribLocation(oesProgram,  "aPosition")
-        val tcLoc   = GLES20.glGetAttribLocation(oesProgram,  "aTexCoord")
-        val matLoc  = GLES20.glGetUniformLocation(oesProgram, "uTexMatrix")
-        val rotLoc  = GLES20.glGetUniformLocation(oesProgram, "uRotMatrix")
-        val smpLoc  = GLES20.glGetUniformLocation(oesProgram, "uTexture")
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraOesTexId)
-        GLES20.glUniform1i(smpLoc, 0)
-        GLES20.glUniformMatrix4fv(matLoc, 1, false, oesTexMatrix, 0)
-        GLES20.glUniformMatrix4fv(rotLoc, 1, false, oesGeoRotMatrix, 0)
-        drawVbo(fullscreenVbo, posLoc, tcLoc)
+        GLES20.glUniform1i(oesSmpLoc, 0)
+        GLES20.glUniformMatrix4fv(oesMatLoc, 1, false, oesTexMatrix, 0)
+        GLES20.glUniformMatrix4fv(oesRotLoc, 1, false, oesGeoRotMatrix, 0)
+        drawVbo(fullscreenVbo, oesPosLoc, oesTcLoc)
 
         // ── Pass 2: overlay quads with alpha blending ────────────────────
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
         GLES20.glUseProgram(overlayProgram)
-        val oPosLoc = GLES20.glGetAttribLocation(overlayProgram,  "aPosition")
-        val oTcLoc  = GLES20.glGetAttribLocation(overlayProgram,  "aTexCoord")
-        val oSmpLoc = GLES20.glGetUniformLocation(overlayProgram, "uTexture")
-        GLES20.glUniform1i(oSmpLoc, 0)
+        GLES20.glUniform1i(ovSmpLoc, 0)
 
         if (showScoreboard && scoreboardUploaded) {
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, scoreboardTexId)
-            drawVbo(scoreboardVbo, oPosLoc, oTcLoc)
+            drawVbo(scoreboardVbo, ovPosLoc, ovTcLoc)
         }
         if (showAd && adUploaded) {
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, adTexId)
-            drawVbo(fullscreenVbo, oPosLoc, oTcLoc)
+            drawVbo(fullscreenVbo, ovPosLoc, ovTcLoc)
         }
         // Goal banner: bottom-centre, drawn last so it sits on top of everything
         if (showGoalBanner && goalBannerUploaded) {
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, goalBannerTexId)
-            drawVbo(goalBannerVbo, oPosLoc, oTcLoc)
+            drawVbo(goalBannerVbo, ovPosLoc, ovTcLoc)
         }
         GLES20.glDisable(GLES20.GL_BLEND)
 

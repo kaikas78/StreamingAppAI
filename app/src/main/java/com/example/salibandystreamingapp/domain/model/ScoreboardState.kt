@@ -10,4 +10,8 @@ data class ScoreboardState(
     val roundDisplayVisible: Boolean = true,
     /** Whether the game clock ("MM:SS") is shown in the stream overlay. */
     val clockVisible: Boolean = true,
+    /** ARGB hex color for the scoreboard background, e.g. "#CC000000". */
+    val bgColorHex: String = "#CC000000",
+    /** ARGB hex color for all scoreboard text, e.g. "#FFFFFFFF". */
+    val textColorHex: String = "#FFFFFFFF",
 )

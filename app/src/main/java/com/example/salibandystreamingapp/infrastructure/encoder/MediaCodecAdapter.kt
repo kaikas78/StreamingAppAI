@@ -19,7 +19,9 @@ class MediaCodecAdapter @Inject constructor() : VideoEncoderPort {
     // The input Surface produced by createInputSurface(); must exist before start().
     private var inputSurface: Surface? = null
 
-    private val _encodedPackets = MutableSharedFlow<EncodedPacket>(extraBufferCapacity = 10)
+    // 60 = 2 s of encoded frames at 30 fps — large enough to absorb short bursts
+    // without dropping packets while the RTMP publisher catches up.
+    private val _encodedPackets = MutableSharedFlow<EncodedPacket>(extraBufferCapacity = 60)
     override val encodedPackets: Flow<EncodedPacket> = _encodedPackets.asSharedFlow()
 
     /**
@@ -45,6 +47,19 @@ class MediaCodecAdapter @Inject constructor() : VideoEncoderPort {
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
             )
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, config.keyFrameIntervalSeconds)
+
+            // H.264 High profile (vs Baseline) gets better compression at the same
+            // bitrate — more B-frames, CABAC entropy coding.  Level 4.1 covers
+            // 1080p30 within YouTube's limits.
+            setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh)
+            setInteger(MediaFormat.KEY_LEVEL,   MediaCodecInfo.CodecProfileLevel.AVCLevel41)
+
+            // Hint to the codec that this is a real-time stream (priority 0) and
+            // that it should target the requested frame rate as its operating speed.
+            // This lets the driver scheduler assign higher CPU priority to encoding
+            // threads, reducing frame-delivery jitter.
+            setInteger(MediaFormat.KEY_PRIORITY,        0)               // 0 = real-time
+            setInteger(MediaFormat.KEY_OPERATING_RATE,  config.frameRate)
         }
 
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
@@ -116,6 +131,22 @@ class MediaCodecAdapter @Inject constructor() : VideoEncoderPort {
 
     // With Surface-based encoding, frames flow via the input Surface, not this method.
     override fun queueFrame(frame: VideoFrame) {}
+
+    /**
+     * Signal MediaCodec to produce an IDR (Instantaneous Decoder Refresh) frame
+     * on the next opportunity. This is used to ensure the live stream resumes
+     * with a fully self-contained frame after a replay segment, so YouTube can
+     * decode immediately without waiting for the next natural key-frame interval.
+     */
+    override fun requestKeyFrame() {
+        val codec = mediaCodec ?: return
+        try {
+            val params = android.os.Bundle().apply {
+                putInt(android.media.MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+            }
+            codec.setParameters(params)
+        } catch (_: Exception) {}
+    }
 
     /** The Surface the camera (or GL compositor) should draw into to feed the encoder. */
     override fun getInputSurface(): Surface? = inputSurface
