@@ -2,11 +2,13 @@ package com.example.salibandystreamingapp.infrastructure.camera
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Rect
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.os.Build
 import android.util.Log
 import android.view.Surface
 import com.example.salibandystreamingapp.domain.model.VideoFrame
@@ -26,6 +28,11 @@ class Camera2Adapter @Inject constructor(
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
     private var currentResolution = VideoResolution.FHD_1080P
+
+    /** Current zoom ratio; kept in sync with the active capture request. */
+    private var currentZoomRatio = 1.0f
+    /** Surfaces passed to the most recent [startPreview] call — needed to rebuild the request on zoom change. */
+    private var activeSurfaces: List<Surface> = emptyList()
 
     private val _frames = MutableSharedFlow<VideoFrame>(extraBufferCapacity = 1)
     override val frames: Flow<VideoFrame> = _frames.asSharedFlow()
@@ -53,6 +60,7 @@ class Camera2Adapter @Inject constructor(
     @SuppressLint("MissingPermission")
     override fun startPreview(surfaces: List<Surface>) {
         if (surfaces.isEmpty()) return
+        activeSurfaces = surfaces
         // Close any existing session/device before reopening.
         captureSession?.close(); captureSession = null
         cameraDevice?.close();   cameraDevice   = null
@@ -82,6 +90,7 @@ class Camera2Adapter @Inject constructor(
             val requestBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
                 surfaces.forEach { addTarget(it) }
                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                applyZoom(this, camera, currentZoomRatio)
             }
             camera.createCaptureSession(
                 surfaces,
@@ -163,6 +172,60 @@ class Camera2Adapter @Inject constructor(
         // default is better than crashing and preventing the stream from
         // starting (stream will run but may appear rotated on that device).
         0
+    }
+
+    override fun getMaxZoomRatio(): Float = try {
+        val cameraId = getBackCameraId() ?: return 1.0f
+        val characteristics = cameraManager.getCameraCharacteristics(cameraId)
+        characteristics.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1.0f
+    } catch (_: Exception) { 1.0f }
+
+    override fun setZoomRatio(ratio: Float) {
+        val clamped = ratio.coerceIn(1.0f, getMaxZoomRatio())
+        currentZoomRatio = clamped
+        // Update the repeating request on the open session without reopening the camera.
+        val session = captureSession ?: return
+        val camera  = cameraDevice  ?: return
+        try {
+            val requestBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                activeSurfaces.forEach { addTarget(it) }
+                set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                applyZoom(this, camera, clamped)
+            }
+            session.setRepeatingRequest(requestBuilder.build(), null, null)
+        } catch (e: Exception) {
+            Log.w("Camera2Adapter", "setZoomRatio failed: ${e.message}")
+        }
+    }
+
+    /**
+     * Apply [ratio] to [builder] using [CaptureRequest.CONTROL_ZOOM_RATIO] on API 30+
+     * or by cropping [CaptureRequest.SCALER_CROP_REGION] on older devices.
+     */
+    private fun applyZoom(builder: CaptureRequest.Builder, camera: CameraDevice, ratio: Float) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // API 30+: direct zoom ratio control — simplest and most accurate.
+            builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, ratio)
+        } else {
+            // Older API: manually crop the sensor active array to simulate zoom.
+            try {
+                val cameraId = getBackCameraId() ?: return
+                val characteristics = cameraManager.getCameraCharacteristics(cameraId)
+                val sensorArray = characteristics.get(
+                    CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE
+                ) ?: return
+                val cropW = (sensorArray.width()  / ratio).toInt()
+                val cropH = (sensorArray.height() / ratio).toInt()
+                val cropX = (sensorArray.width()  - cropW) / 2
+                val cropY = (sensorArray.height() - cropH) / 2
+                builder.set(
+                    CaptureRequest.SCALER_CROP_REGION,
+                    Rect(cropX, cropY, cropX + cropW, cropY + cropH)
+                )
+            } catch (e: Exception) {
+                Log.w("Camera2Adapter", "applyZoom crop fallback failed: ${e.message}")
+            }
+        }
     }
 
     private fun getCameraResolutions(): List<VideoResolution> {

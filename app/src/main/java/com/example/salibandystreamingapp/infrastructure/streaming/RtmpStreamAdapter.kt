@@ -130,6 +130,17 @@ class RtmpStreamAdapter @Inject constructor(
         connected          = false
         waitingForKeyFrame = false
         retryCount         = 0
+        // Clear cached codec parameters so a subsequent fresh session does not send
+        // the previous session's AVC sequence header to YouTube in onConnectionSuccess().
+        // A mismatched SPS/PPS causes YouTube to fail to decode the new stream even
+        // though the RTMP connection succeeds — the broadcast never appears on the channel.
+        // Do NOT clear these inside onDisconnect()/onConnectionFailed() because those
+        // fire during auto-reconnect where the encoder keeps running and the cached
+        // parameters are still valid.
+        cachedSps        = null
+        cachedPps        = null
+        cachedSampleRate = null
+        cachedIsStereo   = null
         _connectionStatus.value = StreamStatus.Stopped
     }
 

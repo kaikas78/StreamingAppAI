@@ -64,4 +64,14 @@ data class StreamingUiState(
     val goalSelectionStep: GoalSelectionStep = GoalSelectionStep.IDLE,
     /** Scorer confirmed in step 1; cleared when the full entry is submitted or cancelled. */
     val pendingGoalScorer: Player? = null,
+    /** True = scorer is on the home team; false = away; null = not yet determined. */
+    val pendingGoalIsHome: Boolean? = null,
+    /** Whether the game clock was running at the moment the goal tracker was opened.
+     *  Used to restore the clock state when the flow is cancelled or completed. */
+    val clockWasRunningBeforeGoal: Boolean = false,
+    // ── Camera zoom ───────────────────────────────────────────────────────
+    /** Current zoom ratio (1.0 = no zoom). */
+    val zoomRatio: Float = 1.0f,
+    /** Maximum digital zoom supported by the device camera (1.0 = not supported). */
+    val maxZoomRatio: Float = 1.0f,
 )

@@ -19,6 +19,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
@@ -27,11 +29,14 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -50,6 +55,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.example.salibandystreamingapp.domain.model.Game
+import com.example.salibandystreamingapp.domain.model.SavedTeam
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -67,6 +73,7 @@ fun GameSelectionScreen(
     val savedAwayLogoUrl  by viewModel.savedAwayLogoUrl.collectAsState()
     val savedHomeRoster   by viewModel.savedHomeRosterCsv.collectAsState()
     val savedAwayRoster   by viewModel.savedAwayRosterCsv.collectAsState()
+    val savedTeams        by viewModel.savedTeams.collectAsState()
 
     Scaffold(
         topBar = {
@@ -101,6 +108,11 @@ fun GameSelectionScreen(
                         savedAwayLogoUrl   = savedAwayLogoUrl,
                         savedHomeRosterCsv = savedHomeRoster,
                         savedAwayRosterCsv = savedAwayRoster,
+                        savedTeams         = savedTeams,
+                        onSaveTeam         = { id, name, shortName, logo, roster ->
+                            viewModel.saveTeam(id, name, shortName, logo, roster)
+                        },
+                        onDeleteTeam       = { viewModel.deleteTeam(it) },
                         onStart = { homeName, awayName, homeLogoUrl, awayLogoUrl, homeCsv, awayCsv ->
                             viewModel.saveRosters(homeCsv, awayCsv)
                             onGameSelected(
@@ -183,6 +195,72 @@ fun GameSelectionScreen(
     }
 }
 
+// ── Team picker dropdown ──────────────────────────────────────────────────────
+
+/**
+ * A dropdown that lists [savedTeams]. Selecting a team calls [onSelected]; the
+ * delete icon next to each entry calls [onDelete]. [label] is used as both the
+ * button label and the "no saved teams" hint.
+ */
+@Composable
+private fun TeamPickerDropdown(
+    label: String,
+    savedTeams: List<SavedTeam>,
+    onSelected: (SavedTeam) -> Unit,
+    onDelete: (SavedTeam) -> Unit,
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+
+    Box {
+        OutlinedButton(
+            onClick  = { expanded = !expanded },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(label, modifier = Modifier.weight(1f))
+            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+        }
+
+        DropdownMenu(
+            expanded         = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            if (savedTeams.isEmpty()) {
+                DropdownMenuItem(
+                    text    = { Text("Ei tallennettuja joukkueita", color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                    onClick = { expanded = false }
+                )
+            } else {
+                savedTeams.forEach { team ->
+                    DropdownMenuItem(
+                        text = {
+                            Row(
+                                modifier              = Modifier.fillMaxWidth(),
+                                verticalAlignment     = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(team.name, modifier = Modifier.weight(1f))
+                                IconButton(onClick = {
+                                    onDelete(team)
+                                }) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = "Poista ${team.name}",
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                        },
+                        onClick = {
+                            onSelected(team)
+                            expanded = false
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
 // ── Manual-mode setup card ────────────────────────────────────────────────────
 
 @Composable
@@ -191,10 +269,17 @@ private fun ManualGameEntry(
     savedAwayLogoUrl: String,
     savedHomeRosterCsv: String,
     savedAwayRosterCsv: String,
+    savedTeams: List<SavedTeam>,
+    onSaveTeam: (id: String?, name: String, shortName: String, logo: String, roster: String) -> Unit,
+    onDeleteTeam: (id: String) -> Unit,
     onStart: (homeName: String, awayName: String,
               homeLogoUrl: String, awayLogoUrl: String,
               homeCsv: String, awayCsv: String) -> Unit
 ) {
+    // Per-team IDs — set when a saved team is selected so Save overwrites that entry.
+    var homeTeamId      by rememberSaveable { mutableStateOf<String?>(null) }
+    var awayTeamId      by rememberSaveable { mutableStateOf<String?>(null) }
+
     var homeName        by rememberSaveable { mutableStateOf("") }
     var awayName        by rememberSaveable { mutableStateOf("") }
     var homeLogoUrl     by rememberSaveable { mutableStateOf("") }
@@ -226,9 +311,22 @@ private fun ManualGameEntry(
 
             // ── Home team ──────────────────────────────────────────────
             Text("Kotijoukkue", style = MaterialTheme.typography.labelLarge)
+
+            TeamPickerDropdown(
+                label      = if (homeName.isBlank()) "Valitse tallennettu joukkue" else "Vaihda joukkue: $homeName",
+                savedTeams = savedTeams,
+                onSelected = { team ->
+                    homeTeamId      = team.id
+                    homeName        = team.name
+                    homeLogoUrl     = team.logoUri
+                    homeRosterLocal = team.rosterCsv
+                },
+                onDelete   = { onDeleteTeam(it.id) }
+            )
+
             OutlinedTextField(
                 value         = homeName,
-                onValueChange = { homeName = it },
+                onValueChange = { homeName = it; homeTeamId = null },
                 label         = { Text("Joukkueen nimi") },
                 singleLine    = true,
                 modifier      = Modifier.fillMaxWidth()
@@ -251,13 +349,39 @@ private fun ManualGameEntry(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text)
             )
 
+            // Save home team button — only shown when a name is entered
+            if (homeName.isNotBlank()) {
+                OutlinedButton(
+                    onClick  = {
+                        onSaveTeam(homeTeamId, homeName, homeName.take(4), homeLogoUrl, homeRosterLocal)
+                        homeTeamId = homeTeamId ?: homeName // stable id after first save
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Tallenna \"$homeName\" joukkueeksi")
+                }
+            }
+
             HorizontalDivider()
 
             // ── Away team ──────────────────────────────────────────────
             Text("Vierasjoukkue", style = MaterialTheme.typography.labelLarge)
+
+            TeamPickerDropdown(
+                label      = if (awayName.isBlank()) "Valitse tallennettu joukkue" else "Vaihda joukkue: $awayName",
+                savedTeams = savedTeams,
+                onSelected = { team ->
+                    awayTeamId      = team.id
+                    awayName        = team.name
+                    awayLogoUrl     = team.logoUri
+                    awayRosterLocal = team.rosterCsv
+                },
+                onDelete   = { onDeleteTeam(it.id) }
+            )
+
             OutlinedTextField(
                 value         = awayName,
-                onValueChange = { awayName = it },
+                onValueChange = { awayName = it; awayTeamId = null },
                 label         = { Text("Joukkueen nimi") },
                 singleLine    = true,
                 modifier      = Modifier.fillMaxWidth()
@@ -279,6 +403,19 @@ private fun ManualGameEntry(
                 maxLines        = 10,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text)
             )
+
+            // Save away team button — only shown when a name is entered
+            if (awayName.isNotBlank()) {
+                OutlinedButton(
+                    onClick  = {
+                        onSaveTeam(awayTeamId, awayName, awayName.take(4), awayLogoUrl, awayRosterLocal)
+                        awayTeamId = awayTeamId ?: awayName
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Tallenna \"$awayName\" joukkueeksi")
+                }
+            }
 
             Button(
                 onClick  = {

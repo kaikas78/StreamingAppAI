@@ -2,11 +2,17 @@ package com.example.salibandystreamingapp.presentation.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.salibandystreamingapp.domain.model.YouTubeBroadcast
 import com.example.salibandystreamingapp.domain.port.outbound.ConfigurationPort
+import com.example.salibandystreamingapp.domain.port.outbound.YouTubeApiPort
+import com.example.salibandystreamingapp.infrastructure.youtube.OAuthStateManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -34,21 +40,33 @@ data class SettingsUiState(
     // Player rosters (CSV: "number,name" per line)
     val homeTeamRosterCsv: String = "",
     val awayTeamRosterCsv: String = "",
-    val isSaved: Boolean = false
+    val isSaved: Boolean = false,
+    // YouTube OAuth2
+    val youtubeOAuthClientId: String = "",
+    val isYouTubeConnected: Boolean = false,
+    val isLoadingBroadcasts: Boolean = false,
+    val youtubeBroadcasts: List<YouTubeBroadcast> = emptyList(),
+    val youtubeBroadcastsError: String? = null
 )
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
-    private val configurationPort: ConfigurationPort
+    private val configurationPort: ConfigurationPort,
+    private val youTubeApiPort: YouTubeApiPort,
+    private val oAuthStateManager: OAuthStateManager
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
 
-    init { loadSettings() }
+    init {
+        loadSettings()
+        observeOAuthCallback()
+    }
 
     private fun loadSettings() {
         viewModelScope.launch {
+            val accessToken = configurationPort.getYouTubeAccessToken()
             _uiState.update {
                 it.copy(
                     youtubeStreamKey        = configurationPort.getYouTubeStreamKey() ?: "",
@@ -68,9 +86,123 @@ class SettingsViewModel @Inject constructor(
                     replayDurationSeconds   = configurationPort.getReplayDurationSeconds(),
                     homeTeamRosterCsv      = configurationPort.getHomeTeamRosterCsv(),
                     awayTeamRosterCsv      = configurationPort.getAwayTeamRosterCsv(),
+                    youtubeOAuthClientId   = configurationPort.getYouTubeOAuthClientId(),
+                    isYouTubeConnected     = accessToken.isNotBlank(),
+                )
+            }
+            // If already connected, load broadcasts immediately.
+            if (accessToken.isNotBlank()) {
+                loadBroadcasts(accessToken)
+            }
+        }
+    }
+
+    /**
+     * Observe the global OAuth callback flow. When [OAuthStateManager] receives
+     * an auth code from the Chrome Custom Tab redirect, exchange it for tokens
+     * and then load the user's scheduled broadcasts.
+     */
+    private fun observeOAuthCallback() {
+        oAuthStateManager.authCodeFlow
+            .onEach { code ->
+                val verifier  = oAuthStateManager.consumeCodeVerifier() ?: return@onEach
+                val clientId  = _uiState.value.youtubeOAuthClientId
+                if (clientId.isBlank()) return@onEach
+
+                youTubeApiPort.exchangeCodeForTokens(code, verifier, clientId)
+                    .onSuccess { (access, refresh) ->
+                        configurationPort.saveYouTubeAccessToken(access)
+                        if (refresh.isNotBlank()) configurationPort.saveYouTubeRefreshToken(refresh)
+                        _uiState.update { it.copy(isYouTubeConnected = true) }
+                        loadBroadcasts(access)
+                    }
+                    .onFailure { error ->
+                        _uiState.update { it.copy(youtubeBroadcastsError = "Auth failed: ${error.message}") }
+                    }
+            }
+            .catch { }
+            .launchIn(viewModelScope)
+    }
+
+    /**
+     * Build the Google OAuth2 URL and return it so the composable can open a
+     * Chrome Custom Tab. Stores the PKCE code verifier in [OAuthStateManager]
+     * for later use during the token exchange.
+     */
+    fun buildOAuthUrl(): String? {
+        val clientId = _uiState.value.youtubeOAuthClientId.trim()
+        if (clientId.isBlank()) return null
+        val verifier   = oAuthStateManager.generateAndStoreCodeVerifier()
+        val challenge  = oAuthStateManager.buildCodeChallenge(verifier)
+        return youTubeApiPort.buildAuthUrl(clientId, challenge)
+    }
+
+    /** Reload the broadcast list (e.g. on user pull-to-refresh). */
+    fun refreshBroadcasts() {
+        viewModelScope.launch {
+            var accessToken = configurationPort.getYouTubeAccessToken()
+            if (accessToken.isBlank()) return@launch
+
+            // Attempt a token refresh if the token might have expired.
+            val refreshToken = configurationPort.getYouTubeRefreshToken()
+            val clientId     = configurationPort.getYouTubeOAuthClientId()
+            if (refreshToken.isNotBlank() && clientId.isNotBlank()) {
+                youTubeApiPort.refreshAccessToken(refreshToken, clientId)
+                    .onSuccess { newToken ->
+                        configurationPort.saveYouTubeAccessToken(newToken)
+                        accessToken = newToken
+                    }
+            }
+            loadBroadcasts(accessToken)
+        }
+    }
+
+    /**
+     * Select a broadcast: save its stream key to settings and update the UI.
+     * The stream key is then used the next time the user presses "Start Stream."
+     */
+    fun selectBroadcast(broadcast: YouTubeBroadcast) {
+        viewModelScope.launch {
+            configurationPort.saveYouTubeStreamKey(broadcast.streamKey)
+            configurationPort.saveYouTubeBroadcastId(broadcast.id)
+            _uiState.update { it.copy(youtubeStreamKey = broadcast.streamKey, isSaved = false) }
+        }
+    }
+
+    /** Remove stored YouTube tokens and clear the connected state. */
+    fun disconnectYouTube() {
+        viewModelScope.launch {
+            configurationPort.clearYouTubeTokens()
+            _uiState.update {
+                it.copy(
+                    isYouTubeConnected = false,
+                    youtubeBroadcasts  = emptyList(),
+                    youtubeBroadcastsError = null
                 )
             }
         }
+    }
+
+    private suspend fun loadBroadcasts(accessToken: String) {
+        _uiState.update { it.copy(isLoadingBroadcasts = true, youtubeBroadcastsError = null) }
+        youTubeApiPort.getUpcomingBroadcasts(accessToken)
+            .onSuccess { broadcasts ->
+                _uiState.update {
+                    it.copy(isLoadingBroadcasts = false, youtubeBroadcasts = broadcasts)
+                }
+            }
+            .onFailure { error ->
+                _uiState.update {
+                    it.copy(
+                        isLoadingBroadcasts = false,
+                        youtubeBroadcastsError = error.message ?: "Failed to load broadcasts"
+                    )
+                }
+            }
+    }
+
+    fun onYoutubeOAuthClientIdChange(id: String) {
+        _uiState.update { it.copy(youtubeOAuthClientId = id, isSaved = false) }
     }
 
     fun onYoutubeStreamKeyChange(key: String)            { _uiState.update { it.copy(youtubeStreamKey = key, isSaved = false) } }
@@ -111,6 +243,7 @@ class SettingsViewModel @Inject constructor(
                 configurationPort.saveReplayDurationSeconds(replayDurationSeconds)
                 configurationPort.saveHomeTeamRosterCsv(homeTeamRosterCsv)
                 configurationPort.saveAwayTeamRosterCsv(awayTeamRosterCsv)
+                configurationPort.saveYouTubeOAuthClientId(youtubeOAuthClientId)
             }
             _uiState.update { it.copy(isSaved = true) }
         }

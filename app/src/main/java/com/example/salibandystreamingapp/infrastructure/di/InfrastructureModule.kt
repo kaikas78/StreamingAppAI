@@ -6,6 +6,8 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.room.Room
 import com.example.salibandystreamingapp.domain.port.outbound.AssetStoragePort
+import com.example.salibandystreamingapp.domain.port.outbound.YouTubeApiPort
+import com.example.salibandystreamingapp.infrastructure.youtube.YouTubeApiAdapter
 import com.example.salibandystreamingapp.domain.port.outbound.AudioEncoderPort
 import com.example.salibandystreamingapp.domain.port.outbound.ConfigurationPort
 import com.example.salibandystreamingapp.domain.port.outbound.GameDataPort
@@ -21,6 +23,7 @@ import com.example.salibandystreamingapp.infrastructure.storage.DataStoreConfigA
 import com.example.salibandystreamingapp.infrastructure.storage.RoomAssetAdapter
 import com.example.salibandystreamingapp.infrastructure.storage.db.AdvertisementDao
 import com.example.salibandystreamingapp.infrastructure.storage.db.AppDatabase
+import com.example.salibandystreamingapp.infrastructure.storage.db.SavedTeamDao
 import com.example.salibandystreamingapp.infrastructure.streaming.RtmpStreamAdapter
 import com.example.salibandystreamingapp.infrastructure.torneopal.TorneopalApiAdapter
 import dagger.Binds
@@ -48,6 +51,9 @@ object InfrastructureModule {
 
     @Provides
     fun provideAdvertisementDao(db: AppDatabase): AdvertisementDao = db.advertisementDao()
+
+    @Provides
+    fun provideSavedTeamDao(db: AppDatabase): SavedTeamDao = db.savedTeamDao()
 
     @Provides
     @Singleton
@@ -82,4 +88,7 @@ abstract class InfrastructureBindingsModule {
 
     @Binds @Singleton
     abstract fun bindConfigurationPort(impl: DataStoreConfigAdapter): ConfigurationPort
+
+    @Binds @Singleton
+    abstract fun bindYouTubeApiPort(impl: YouTubeApiAdapter): YouTubeApiPort
 }

@@ -1,8 +1,12 @@
 package com.example.salibandystreamingapp.presentation.settings
 
+import android.content.Intent
 import android.graphics.Color as AndroidColor
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,12 +46,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.core.graphics.toColorInt
+import com.example.salibandystreamingapp.domain.model.YouTubeBroadcast
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -57,6 +67,7 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val context = LocalContext.current
     var youtubeKeyVisible by remember { mutableStateOf(false) }
     var torneopalKeyVisible by remember { mutableStateOf(false) }
 
@@ -101,6 +112,88 @@ fun SettingsScreen(
                     }
                 }
             )
+
+            Spacer(Modifier.height(16.dp))
+
+            // ── YouTube Scheduled Broadcasts ──────────────────────────────
+            Text("YouTube Scheduled Broadcasts", style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Connect your Google account to automatically select the stream key " +
+                "for your next scheduled YouTube Live broadcast.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
+
+            if (!uiState.isYouTubeConnected) {
+                OutlinedTextField(
+                    value         = uiState.youtubeOAuthClientId,
+                    onValueChange = { viewModel.onYoutubeOAuthClientIdChange(it) },
+                    label         = { Text("OAuth Client ID (Desktop app type)") },
+                    placeholder   = { Text("123456789-abc....apps.googleusercontent.com") },
+                    singleLine    = true,
+                    modifier      = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Get your Client ID from Google Cloud Console → APIs & Services → " +
+                    "Credentials → Create OAuth client ID (Desktop app type).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = {
+                        val url = viewModel.buildOAuthUrl()
+                        if (url != null) {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        }
+                    },
+                    enabled  = uiState.youtubeOAuthClientId.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Connect to YouTube") }
+            } else {
+                Row(
+                    modifier              = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment     = Alignment.CenterVertically
+                ) {
+                    Text("Connected to YouTube ✓", style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                    Row {
+                        OutlinedButton(onClick = { viewModel.refreshBroadcasts() }) {
+                            Text("Refresh")
+                        }
+                        androidx.compose.foundation.layout.Spacer(Modifier.padding(4.dp))
+                        OutlinedButton(onClick = { viewModel.disconnectYouTube() }) {
+                            Text("Disconnect")
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+
+                if (uiState.isLoadingBroadcasts) {
+                    CircularProgressIndicator(modifier = Modifier.align(Alignment.CenterHorizontally))
+                } else if (uiState.youtubeBroadcastsError != null) {
+                    Text(uiState.youtubeBroadcastsError!!, color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall)
+                } else if (uiState.youtubeBroadcasts.isEmpty()) {
+                    Text("No upcoming scheduled broadcasts found.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    uiState.youtubeBroadcasts.forEach { broadcast ->
+                        YouTubeBroadcastRow(
+                            broadcast = broadcast,
+                            isSelected = broadcast.streamKey == uiState.youtubeStreamKey,
+                            onSelect   = { viewModel.selectBroadcast(broadcast) }
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
+                }
+            }
 
             Spacer(Modifier.height(24.dp))
             HorizontalDivider()
@@ -448,3 +541,46 @@ private fun ColorInputRow(
 fun parseHexColor(hex: String): Color? = try {
     Color(hex.trim().toColorInt())
 } catch (_: Exception) { null }
+
+// ── YouTube broadcast row ─────────────────────────────────────────────────────
+
+@Composable
+private fun YouTubeBroadcastRow(
+    broadcast: YouTubeBroadcast,
+    isSelected: Boolean,
+    onSelect: () -> Unit
+) {
+    val timeStr = remember(broadcast.scheduledStartMs) {
+        if (broadcast.scheduledStartMs > 0L)
+            SimpleDateFormat("HH:mm dd.MM.", Locale.getDefault())
+                .format(Date(broadcast.scheduledStartMs))
+        else "—"
+    }
+    val statusColor = when {
+        broadcast.lifeCycleStatus == "live"  -> Color(0xFF2E7D32)
+        broadcast.isReady                    -> Color(0xFF1565C0)
+        else                                 -> Color.Gray
+    }
+
+    Row(
+        modifier              = Modifier.fillMaxWidth(),
+        verticalAlignment     = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(broadcast.title, style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal)
+            Text(
+                "$timeStr · ${broadcast.lifeCycleStatus}",
+                style = MaterialTheme.typography.bodySmall,
+                color = statusColor
+            )
+        }
+        Button(
+            onClick  = onSelect,
+            enabled  = broadcast.streamKey.isNotBlank() && !isSelected
+        ) {
+            Text(if (isSelected) "Active" else "Use")
+        }
+    }
+}

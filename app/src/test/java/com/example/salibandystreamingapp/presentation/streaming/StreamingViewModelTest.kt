@@ -21,6 +21,7 @@ import com.example.salibandystreamingapp.domain.port.outbound.OverlayRendererPor
 import com.example.salibandystreamingapp.domain.port.outbound.StreamPublisherPort
 import com.example.salibandystreamingapp.domain.port.outbound.VideoCapturePort
 import com.example.salibandystreamingapp.domain.port.outbound.VideoEncoderPort
+import com.example.salibandystreamingapp.domain.port.outbound.YouTubeApiPort
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
@@ -51,6 +52,7 @@ class StreamingViewModelTest {
     private lateinit var updateScoreManuallyUseCase: UpdateScoreManuallyUseCase
     private lateinit var fetchLastGoalUseCase: FetchLastGoalUseCase
     private lateinit var configurationPort: ConfigurationPort
+    private lateinit var youTubeApiPort: YouTubeApiPort
     private lateinit var streamPublisherPort: StreamPublisherPort
     private lateinit var videoCapturePort: VideoCapturePort
     private lateinit var videoEncoderPort: VideoEncoderPort
@@ -93,6 +95,7 @@ class StreamingViewModelTest {
             coEvery { getYouTubeStreamKey() }     returns "stream-key"
             coEvery { getDefaultOverlayConfig() } returns OverlayConfig()
         }
+        youTubeApiPort      = mockk(relaxed = true)
         streamPublisherPort = mockk {
             coEvery { connectionStatus } returns MutableStateFlow(StreamStatus.Idle)
         }
@@ -113,7 +116,7 @@ class StreamingViewModelTest {
         viewModel = StreamingViewModel(
             startStreamUseCase, stopStreamUseCase, syncScoreUseCase,
             updateScoreManuallyUseCase, fetchLastGoalUseCase, configurationPort,
-            streamPublisherPort, videoCapturePort, videoEncoderPort,
+            youTubeApiPort, streamPublisherPort, videoCapturePort, videoEncoderPort,
             audioEncoderPort, overlayRendererPort, assetStoragePort
         )
     }

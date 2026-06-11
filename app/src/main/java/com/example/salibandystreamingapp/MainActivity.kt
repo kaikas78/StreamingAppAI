@@ -1,6 +1,7 @@
 package com.example.salibandystreamingapp
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -34,6 +35,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.example.salibandystreamingapp.domain.model.Game
+import com.example.salibandystreamingapp.infrastructure.youtube.OAuthStateManager
 import com.example.salibandystreamingapp.presentation.gameselection.GameSelectionScreen
 import com.example.salibandystreamingapp.presentation.overlaysettings.OverlaySettingsScreen
 import com.example.salibandystreamingapp.presentation.advertisements.AdvertisementsScreen
@@ -41,6 +43,7 @@ import com.example.salibandystreamingapp.presentation.settings.SettingsScreen
 import com.example.salibandystreamingapp.presentation.streaming.StreamingScreen
 import com.example.salibandystreamingapp.ui.theme.FloorballStreamerTheme
 import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
 
 private val REQUIRED_PERMISSIONS = arrayOf(
     Manifest.permission.CAMERA,
@@ -49,15 +52,40 @@ private val REQUIRED_PERMISSIONS = arrayOf(
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+
+    @Inject lateinit var oAuthStateManager: OAuthStateManager
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Handle the case where the app was launched cold via the OAuth2 redirect URI.
+        handleOAuthRedirect(intent)
         setContent {
             FloorballStreamerTheme {
                 PermissionGate {
                     FloorballStreamerNavigation()
                 }
             }
+        }
+    }
+
+    /**
+     * Called when the app is already running and Chrome Custom Tab redirects back.
+     * Because MainActivity is singleTop, this receives the redirect intent without
+     * recreating the Activity.
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleOAuthRedirect(intent)
+    }
+
+    private fun handleOAuthRedirect(intent: Intent) {
+        val data = intent.data ?: return
+        if (data.scheme == "com.example.salibandystreamingapp" &&
+            data.host == "oauth2callback"
+        ) {
+            val code = data.getQueryParameter("code") ?: return
+            oAuthStateManager.onAuthCodeReceived(code)
         }
     }
 }

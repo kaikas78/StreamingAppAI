@@ -24,10 +24,12 @@ import com.example.salibandystreamingapp.domain.port.outbound.OverlayRendererPor
 import com.example.salibandystreamingapp.domain.port.outbound.StreamPublisherPort
 import com.example.salibandystreamingapp.domain.port.outbound.VideoCapturePort
 import com.example.salibandystreamingapp.domain.port.outbound.VideoEncoderPort
+import com.example.salibandystreamingapp.domain.port.outbound.YouTubeApiPort
 import com.example.salibandystreamingapp.domain.model.Player
 import com.example.salibandystreamingapp.infrastructure.streaming.ReplayBuffer
 import com.example.salibandystreamingapp.presentation.streaming.GoalSelectionStep
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
@@ -63,6 +65,7 @@ class StreamingViewModel @Inject constructor(
     private val updateScoreManuallyUseCase: UpdateScoreManuallyUseCase,
     private val fetchLastGoalUseCase: FetchLastGoalUseCase,
     private val configurationPort: ConfigurationPort,
+    private val youTubeApiPort: YouTubeApiPort,
     private val streamPublisherPort: StreamPublisherPort,
     private val videoCapturePort: VideoCapturePort,
     private val videoEncoderPort: VideoEncoderPort,
@@ -94,6 +97,14 @@ class StreamingViewModel @Inject constructor(
 
     /** Pending reconnect attempt — cancelled on manual stop or on new connection. */
     private var reconnectJob: Job? = null
+
+    /**
+     * Cancels all per-session flow subscriptions (video/audio encoder packets,
+     * SPS/PPS forwarding, score sync) when the stream is stopped or restarted.
+     * Without this, each [startStream] call stacks an additional subscriber on
+     * top of the previous ones, resulting in duplicate RTMP packet delivery.
+     */
+    private var sessionJob: Job? = null
 
     /**
      * Current reconnect back-off delay.  Starts at [RECONNECT_INITIAL_DELAY_MS],
@@ -175,11 +186,25 @@ class StreamingViewModel @Inject constructor(
 
     fun startCameraPreview(surface: Surface) {
         previewSurface = surface
+        // Initialise max zoom from camera hardware on first open.
+        val maxZoom = videoCapturePort.getMaxZoomRatio()
+        _uiState.update { it.copy(maxZoomRatio = maxZoom) }
         videoCapturePort.startPreview(surface)  // single surface = preview-only
     }
 
     fun stopCameraPreview() {
         videoCapturePort.stopPreview()
+    }
+
+    /**
+     * Set the camera zoom ratio. [ratio] is clamped to [1.0, maxZoomRatio] before
+     * being forwarded to the hardware; the UI state is updated immediately so the
+     * zoom indicator responds without a round-trip.
+     */
+    fun setZoom(ratio: Float) {
+        val clamped = ratio.coerceIn(1.0f, _uiState.value.maxZoomRatio.coerceAtLeast(1.0f))
+        _uiState.update { it.copy(zoomRatio = clamped) }
+        videoCapturePort.setZoomRatio(clamped)
     }
 
     // ── Manual score controls ─────────────────────────────────────────────
@@ -189,7 +214,11 @@ class StreamingViewModel @Inject constructor(
     fun incrementAwayScore() = adjustScore(awayDelta = +1)
     fun decrementAwayScore() = adjustScore(awayDelta = -1)
 
-    private fun adjustScore(homeDelta: Int = 0, awayDelta: Int = 0) {
+    /**
+     * @param suppressBanner When true the goal banner is not shown by this call.
+     *   Used by [submitGoalInternal] which shows its own banner with player info.
+     */
+    private fun adjustScore(homeDelta: Int = 0, awayDelta: Int = 0, suppressBanner: Boolean = false) {
         val current = _uiState.value.currentScore ?: zeroScore()
         val updated = current.copy(
             homeGoals = (current.homeGoals + homeDelta).coerceAtLeast(0),
@@ -207,9 +236,10 @@ class StreamingViewModel @Inject constructor(
         }
 
         // In manual mode Torneopal is off so there is no player data to fetch.
-        // Still show the banner (without player info) when a goal is scored.
+        // Still show the banner (without player info) when a goal is scored — unless
+        // the caller (e.g. submitGoalInternal) will show its own banner instead.
         val scored = homeDelta > 0 || awayDelta > 0
-        if (scored && _uiState.value.goalNotificationEnabled) {
+        if (scored && !suppressBanner && _uiState.value.goalNotificationEnabled) {
             showGoalBanner(null) // null = no player info available in manual mode
         }
     }
@@ -361,11 +391,22 @@ class StreamingViewModel @Inject constructor(
                         }
                     }
 
+                    // ── Per-session subscription scope ───────────────────────
+                    // Each startStream() creates a fresh child Job so that
+                    // stopStream() can cancel ALL of these subscriptions at once.
+                    // Without this, every restart stacks another subscriber on top
+                    // of the previous ones — resulting in duplicate packets being
+                    // sent to RTMP (double bitrate, corrupted/missing stream).
+                    sessionJob?.cancel()
+                    val newSessionJob = Job()
+                    sessionJob = newSessionJob
+                    val sessionScope = CoroutineScope(viewModelScope.coroutineContext + newSessionJob)
+
                     // Forward SPS/PPS to the RTMP client (required before any video frames).
                     videoEncoderPort.videoInfo
                         .onEach { (sps, pps) -> streamPublisherPort.setVideoInfo(sps, pps) }
                         .catch { }
-                        .launchIn(viewModelScope)
+                        .launchIn(sessionScope)
 
                     // Forward every encoded video packet to the RTMP publisher AND
                     // feed the replay ring buffer. Skip publishing during replay so
@@ -376,7 +417,7 @@ class StreamingViewModel @Inject constructor(
                             if (!isReplayingFlag) streamPublisherPort.publish(packet)
                         }
                         .catch { }
-                        .launchIn(viewModelScope)
+                        .launchIn(sessionScope)
 
                     // ── Audio pipeline ───────────────────────────────────────
                     audioEncoderPort.start()
@@ -386,7 +427,7 @@ class StreamingViewModel @Inject constructor(
                             streamPublisherPort.setAudioInfo(sampleRate, isStereo)
                         }
                         .catch { }
-                        .launchIn(viewModelScope)
+                        .launchIn(sessionScope)
 
                     // Audio always flows to the publisher — never gated.
                     // Gating audio during a video replay causes YouTube to flag
@@ -399,9 +440,9 @@ class StreamingViewModel @Inject constructor(
                             streamPublisherPort.publish(packet)
                         }
                         .catch { }
-                        .launchIn(viewModelScope)
+                        .launchIn(sessionScope)
 
-                    if (_uiState.value.torneopalEnabled) startScoreSync(game)
+                    if (_uiState.value.torneopalEnabled) startScoreSync(game, sessionScope)
                 }
                 .onFailure { error ->
                     _uiState.update {
@@ -418,6 +459,10 @@ class StreamingViewModel @Inject constructor(
         isManualStop = true
         reconnectJob?.cancel()
         reconnectJob = null
+        // Cancel all per-session flow subscriptions immediately so no more packets
+        // flow to the RTMP publisher after the user presses Stop.
+        sessionJob?.cancel()
+        sessionJob = null
         viewModelScope.launch {
             val sessionId = _uiState.value.session?.id
             // If there is a proper session, ask the use case to stop it cleanly.
@@ -530,66 +575,138 @@ class StreamingViewModel @Inject constructor(
 
     // ── Goal tracker ──────────────────────────────────────────────────────
 
+    /**
+     * Open or close the goal tracker chip.
+     *
+     * **Opening:** the game clock is stopped immediately so the recorded goal
+     * time reflects the moment of the goal, not the moment the operator finished
+     * the entry flow.  [clockWasRunningBeforeGoal] is saved so the clock can be
+     * restored when the flow completes or is cancelled.
+     *
+     * **Closing without selecting:** delegates to [cancelGoalSelection] so the
+     * clock is always restored.
+     */
     fun toggleGoalTracker() {
-        val expanded = !_uiState.value.goalTrackerExpanded
+        if (_uiState.value.goalTrackerExpanded) {
+            cancelGoalSelection()
+            return
+        }
+        val wasRunning = _uiState.value.clockRunning
+        stopClock()
         _uiState.update {
             it.copy(
-                goalTrackerExpanded = expanded,
-                // Reset selection state when collapsing
-                goalSelectionStep   = if (expanded) GoalSelectionStep.SELECTING_SCORER else GoalSelectionStep.IDLE,
-                pendingGoalScorer   = null,
+                goalTrackerExpanded       = true,
+                goalSelectionStep         = GoalSelectionStep.SELECTING_SCORER,
+                pendingGoalScorer         = null,
+                pendingGoalIsHome         = null,
+                clockWasRunningBeforeGoal = wasRunning,
             )
         }
     }
 
+    /**
+     * Cancel goal entry and restore the clock to its pre-goal state.
+     */
     fun cancelGoalSelection() {
+        val wasRunning = _uiState.value.clockWasRunningBeforeGoal
         _uiState.update {
             it.copy(
-                goalSelectionStep = GoalSelectionStep.IDLE,
-                pendingGoalScorer = null,
-                goalTrackerExpanded = false,
+                goalSelectionStep         = GoalSelectionStep.IDLE,
+                pendingGoalScorer         = null,
+                pendingGoalIsHome         = null,
+                goalTrackerExpanded       = false,
+                clockWasRunningBeforeGoal = false,
             )
         }
+        if (wasRunning) startClock()
     }
 
-    /** Step 1: operator taps a player as the scorer. */
+    /**
+     * Step 1: operator selects a known scorer.
+     *
+     * The scoring team is derived from whether [player] appears in [homeRoster]
+     * or [awayRoster].  The passer step will only offer players from the same
+     * team so the both-same-team constraint is enforced automatically.
+     */
     fun selectGoalScorer(player: Player) {
+        val isHome = _uiState.value.homeRoster.any { it.number == player.number }
         _uiState.update {
             it.copy(
                 pendingGoalScorer = player,
+                pendingGoalIsHome = isHome,
                 goalSelectionStep = GoalSelectionStep.SELECTING_PASSER,
             )
         }
     }
 
-    /** Step 2a: operator taps a player as the passer. */
-    fun selectGoalPasser(passer: Player) = submitGoal(passer)
+    /**
+     * Step 1 (unknown path): operator does not know the scorer but knows which
+     * team scored.  Goal is submitted immediately with no scorer/passer info.
+     */
+    fun selectUnknownGoalScorer(isHome: Boolean) {
+        submitGoalInternal(scorer = null, passer = null, isHome = isHome)
+    }
 
-    /** Step 2b: operator taps "no passer". */
-    fun noGoalPasser() = submitGoal(null)
+    /** Step 2a: operator taps a passer (must be from the same team as the scorer). */
+    fun selectGoalPasser(passer: Player) {
+        val isHome = _uiState.value.pendingGoalIsHome ?: return
+        submitGoalInternal(_uiState.value.pendingGoalScorer, passer, isHome)
+    }
 
-    private fun submitGoal(passer: Player?) {
-        val scorer = _uiState.value.pendingGoalScorer ?: return
-        val score  = _uiState.value.currentScore
+    /** Step 2b: operator confirms no passer. */
+    fun noGoalPasser() {
+        val isHome = _uiState.value.pendingGoalIsHome ?: return
+        submitGoalInternal(_uiState.value.pendingGoalScorer, null, isHome)
+    }
 
-        val goalEvent = GoalEvent(
+    /**
+     * Finalise a goal entry:
+     * 1. In manual mode (Torneopal disabled) increment the correct team's score.
+     * 2. Show the goal banner if enabled.
+     * 3. Restart the clock if it was running before the goal tracker opened.
+     */
+    private fun submitGoalInternal(scorer: Player?, passer: Player?, isHome: Boolean) {
+        val state         = _uiState.value
+        val score         = state.currentScore
+        val wasRunning    = state.clockWasRunningBeforeGoal
+
+        // Build goal event (omitted when scorer is unknown — banner shows generic text).
+        val goalEvent = if (scorer != null) GoalEvent(
             scorer          = scorer,
             assist          = passer,
             homeGoals       = score?.homeGoals ?: 0,
             awayGoals       = score?.awayGoals ?: 0,
             period          = score?.period ?: Period.NotStarted,
             gameTimeSeconds = score?.gameTimeSeconds ?: 0,
-        )
+        ) else null
 
-        // Show the banner and collapse the tracker
-        showGoalBanner(goalEvent)
-        _uiState.update {
-            it.copy(
-                goalSelectionStep   = GoalSelectionStep.IDLE,
-                pendingGoalScorer   = null,
-                goalTrackerExpanded = false,
+        // In manual mode: increment the scoring team and push to scoreboard overlay.
+        // In Torneopal mode: the API sync handles the score; we don't double-count.
+        if (!state.torneopalEnabled) {
+            adjustScore(
+                homeDelta   = if (isHome) 1 else 0,
+                awayDelta   = if (!isHome) 1 else 0,
+                suppressBanner = true,   // banner shown below with player info
             )
         }
+
+        // Collapse the tracker and clear pending state.
+        _uiState.update {
+            it.copy(
+                goalSelectionStep         = GoalSelectionStep.IDLE,
+                pendingGoalScorer         = null,
+                pendingGoalIsHome         = null,
+                goalTrackerExpanded       = false,
+                clockWasRunningBeforeGoal = false,
+            )
+        }
+
+        if (state.goalNotificationEnabled) {
+            showGoalBanner(goalEvent)   // null goalEvent → banner without player info
+        }
+
+        // Restart the clock now that the entry is complete.
+        if (wasRunning) startClock()
     }
 
     /**
@@ -706,6 +823,8 @@ class StreamingViewModel @Inject constructor(
 
     override fun onCleared() {
         super.onCleared()
+        sessionJob?.cancel()
+        sessionJob = null
         replayBuffer.clear()            // prevents stale packets from bleeding into next session
         videoCapturePort.stopPreview()
         audioEncoderPort.stop()
@@ -750,7 +869,7 @@ class StreamingViewModel @Inject constructor(
         fetchedAt = System.currentTimeMillis()
     )
 
-    private fun startScoreSync(game: Game) {
+    private fun startScoreSync(game: Game, scope: CoroutineScope = viewModelScope) {
         syncScoreUseCase.execute(game.id, intervalSeconds = 30)
             .onEach { newScore ->
                 val previousScore = _uiState.value.currentScore
@@ -777,7 +896,7 @@ class StreamingViewModel @Inject constructor(
                 }
             }
             .catch { }
-            .launchIn(viewModelScope)
+            .launchIn(scope)
     }
 
     /**
@@ -837,6 +956,9 @@ class StreamingViewModel @Inject constructor(
                         reconnectJob?.cancel()
                         reconnectJob = null
                         reconnectDelayMs = RECONNECT_INITIAL_DELAY_MS
+                        // Also activate the YouTube broadcast so it goes live without
+                        // requiring the user to click "Go Live" in YouTube Studio.
+                        viewModelScope.launch { tryGoLiveOnYouTube() }
                     }
                     is StreamStatus.Error -> {
                         // Connection failed — kill the timeout watchdog and surface the
@@ -865,6 +987,74 @@ class StreamingViewModel @Inject constructor(
             }
             .catch { }
             .launchIn(viewModelScope)
+    }
+
+    /**
+     * Ask YouTube to transition the broadcast to "live" so it becomes publicly
+     * visible without the user clicking anything in YouTube Studio.
+     *
+     * **Why retries are needed:**
+     * YouTube requires the RTMP stream to be "healthy" (a few seconds of received
+     * data) before it accepts the `live` transition. The RTMP connection fires
+     * [StreamStatus.Live] almost immediately after the handshake, but YouTube's
+     * ingestion pipeline hasn't confirmed stream health yet. Sending the transition
+     * request that early yields a `403 forbiddenVideoStateTransition`. We wait
+     * [LIVE_TRANSITION_INITIAL_DELAY_MS] before the first attempt and retry up to
+     * [LIVE_TRANSITION_MAX_ATTEMPTS] times, doubling the interval each time.
+     *
+     * Token refresh is attempted once on the first auth failure (HTTP 401/403 that
+     * isn't a state-transition error) and the fresh token is used for the remaining
+     * retries.
+     *
+     * If all attempts fail the error is surfaced as a dismissible snackbar so the
+     * user knows to go live manually in YouTube Studio.
+     */
+    private suspend fun tryGoLiveOnYouTube() {
+        val broadcastId = configurationPort.getYouTubeBroadcastId()
+            ?.takeIf { it.isNotBlank() } ?: return
+
+        var accessToken = configurationPort.getYouTubeAccessToken()
+            .takeIf { it.isNotBlank() } ?: return
+
+        var tokenRefreshed = false
+
+        // Give YouTube's ingestion pipeline a moment to register the stream as healthy
+        // before the first transition attempt.
+        delay(LIVE_TRANSITION_INITIAL_DELAY_MS)
+
+        var intervalMs = LIVE_TRANSITION_RETRY_INTERVAL_MS
+        repeat(LIVE_TRANSITION_MAX_ATTEMPTS) { attempt ->
+            if (attempt > 0) delay(intervalMs).also { intervalMs = (intervalMs * 2).coerceAtMost(LIVE_TRANSITION_MAX_INTERVAL_MS) }
+
+            val result = youTubeApiPort.transitionBroadcastToLive(accessToken, broadcastId)
+            if (result.isSuccess) return   // ← done
+
+            // On first auth failure try a token refresh, then reuse the fresh token.
+            if (!tokenRefreshed) {
+                val refreshToken = configurationPort.getYouTubeRefreshToken().takeIf { it.isNotBlank() }
+                val clientId     = configurationPort.getYouTubeOAuthClientId().takeIf { it.isNotBlank() }
+                if (refreshToken != null && clientId != null) {
+                    val newToken = youTubeApiPort.refreshAccessToken(refreshToken, clientId).getOrNull()
+                    if (newToken != null) {
+                        configurationPort.saveYouTubeAccessToken(newToken)
+                        accessToken  = newToken
+                        tokenRefreshed = true
+                    }
+                }
+            }
+        }
+
+        // All attempts exhausted — tell the user so they can go live manually.
+        _uiState.update {
+            it.copy(errorMessage = "Stream is live on YouTube but the broadcast didn't switch to 'Live' automatically. Go live manually in YouTube Studio.")
+        }
+    }
+
+    companion object {
+        private const val LIVE_TRANSITION_INITIAL_DELAY_MS  =  5_000L   // wait after RTMP connect
+        private const val LIVE_TRANSITION_RETRY_INTERVAL_MS =  5_000L   // first retry interval
+        private const val LIVE_TRANSITION_MAX_INTERVAL_MS   = 20_000L   // cap on back-off
+        private const val LIVE_TRANSITION_MAX_ATTEMPTS      = 6         // ~5+10+20+20+20 = ~80 s total
     }
 
     /**

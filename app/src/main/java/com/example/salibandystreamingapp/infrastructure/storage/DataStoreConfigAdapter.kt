@@ -43,6 +43,11 @@ class DataStoreConfigAdapter @Inject constructor(
         val CLOCK_VISIBLE             = booleanPreferencesKey("clock_visible")
         // Replay
         val REPLAY_DURATION_SECONDS   = intPreferencesKey("replay_duration_seconds")
+        // YouTube OAuth2
+        val YOUTUBE_OAUTH_CLIENT_ID   = stringPreferencesKey("youtube_oauth_client_id")
+        val YOUTUBE_ACCESS_TOKEN      = stringPreferencesKey("youtube_access_token")
+        val YOUTUBE_REFRESH_TOKEN     = stringPreferencesKey("youtube_refresh_token")
+        val YOUTUBE_BROADCAST_ID      = stringPreferencesKey("youtube_broadcast_id")
     }
 
     override suspend fun getDefaultOverlayConfig(): OverlayConfig {
@@ -192,5 +197,42 @@ class DataStoreConfigAdapter @Inject constructor(
 
     override suspend fun saveAwayTeamRosterCsv(csv: String) {
         dataStore.edit { prefs -> prefs[Keys.AWAY_TEAM_ROSTER_CSV] = csv }
+    }
+
+    // ── YouTube OAuth2 ───────────────────────────────────────────────────────
+
+    override suspend fun getYouTubeOAuthClientId(): String =
+        dataStore.data.first()[Keys.YOUTUBE_OAUTH_CLIENT_ID] ?: ""
+
+    override suspend fun saveYouTubeOAuthClientId(clientId: String) {
+        dataStore.edit { prefs -> prefs[Keys.YOUTUBE_OAUTH_CLIENT_ID] = clientId }
+    }
+
+    override suspend fun getYouTubeAccessToken(): String =
+        dataStore.data.first()[Keys.YOUTUBE_ACCESS_TOKEN] ?: ""
+
+    override suspend fun saveYouTubeAccessToken(token: String) {
+        dataStore.edit { prefs -> prefs[Keys.YOUTUBE_ACCESS_TOKEN] = token }
+    }
+
+    override suspend fun getYouTubeRefreshToken(): String =
+        dataStore.data.first()[Keys.YOUTUBE_REFRESH_TOKEN] ?: ""
+
+    override suspend fun saveYouTubeRefreshToken(token: String) {
+        dataStore.edit { prefs -> prefs[Keys.YOUTUBE_REFRESH_TOKEN] = token }
+    }
+
+    override suspend fun clearYouTubeTokens() {
+        dataStore.edit { prefs ->
+            prefs.remove(Keys.YOUTUBE_ACCESS_TOKEN)
+            prefs.remove(Keys.YOUTUBE_REFRESH_TOKEN)
+        }
+    }
+
+    override suspend fun getYouTubeBroadcastId(): String? =
+        dataStore.data.first()[Keys.YOUTUBE_BROADCAST_ID]
+
+    override suspend fun saveYouTubeBroadcastId(id: String) {
+        dataStore.edit { prefs -> prefs[Keys.YOUTUBE_BROADCAST_ID] = id }
     }
 }

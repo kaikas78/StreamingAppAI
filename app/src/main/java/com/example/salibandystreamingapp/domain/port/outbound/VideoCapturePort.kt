@@ -34,4 +34,17 @@ interface VideoCapturePort {
      * can apply the matching rotation to every encoded frame.
      */
     fun getVideoRotationDegrees(): Int
+
+    /**
+     * Returns the maximum digital zoom ratio supported by the active camera.
+     * Returns 1.0 if zoom is not supported or camera metadata is unavailable.
+     */
+    fun getMaxZoomRatio(): Float
+
+    /**
+     * Apply a zoom ratio to the active capture session.
+     * [ratio] is clamped to [1.0, getMaxZoomRatio()] before use.
+     * No-op if no capture session is currently open.
+     */
+    fun setZoomRatio(ratio: Float)
 }

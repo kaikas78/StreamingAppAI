@@ -4,14 +4,20 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.salibandystreamingapp.domain.model.Game
 import com.example.salibandystreamingapp.domain.model.GameId
+import com.example.salibandystreamingapp.domain.model.SavedTeam
 import com.example.salibandystreamingapp.domain.model.Team
 import com.example.salibandystreamingapp.domain.model.TeamId
 import com.example.salibandystreamingapp.domain.port.inbound.SelectGameUseCase
 import com.example.salibandystreamingapp.domain.port.outbound.ConfigurationPort
+import com.example.salibandystreamingapp.infrastructure.storage.db.SavedTeamDao
+import com.example.salibandystreamingapp.infrastructure.storage.db.SavedTeamEntity
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.UUID
 import javax.inject.Inject
@@ -19,7 +25,8 @@ import javax.inject.Inject
 @HiltViewModel
 class GameSelectionViewModel @Inject constructor(
     private val selectGameUseCase: SelectGameUseCase,
-    private val configurationPort: ConfigurationPort
+    private val configurationPort: ConfigurationPort,
+    private val savedTeamDao: SavedTeamDao
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow<GameSelectionUiState>(GameSelectionUiState.Loading)
@@ -41,6 +48,21 @@ class GameSelectionViewModel @Inject constructor(
 
     private val _savedAwayRosterCsv = MutableStateFlow("")
     val savedAwayRosterCsv: StateFlow<String> = _savedAwayRosterCsv.asStateFlow()
+
+    /** All persisted teams, ordered alphabetically, available for prefill. */
+    val savedTeams: StateFlow<List<SavedTeam>> = savedTeamDao.getAll()
+        .map { list ->
+            list.map { e ->
+                SavedTeam(
+                    id        = e.id,
+                    name      = e.name,
+                    shortName = e.shortName,
+                    logoUri   = e.logoUri,
+                    rosterCsv = e.rosterCsv
+                )
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     init { loadGames() }
 
@@ -66,6 +88,35 @@ class GameSelectionViewModel @Inject constructor(
             configurationPort.saveHomeTeamRosterCsv(homeCsv)
             configurationPort.saveAwayTeamRosterCsv(awayCsv)
         }
+    }
+
+    /**
+     * Persist a team to the local database. If a team with the same name already exists
+     * it is replaced (upsert by matching id or creating a new one).
+     */
+    fun saveTeam(
+        id: String?,
+        name: String,
+        shortName: String,
+        logoUri: String,
+        rosterCsv: String
+    ) {
+        viewModelScope.launch {
+            savedTeamDao.upsert(
+                SavedTeamEntity(
+                    id        = id ?: UUID.randomUUID().toString(),
+                    name      = name.trim(),
+                    shortName = shortName.trim().ifBlank { name.trim().take(4) },
+                    logoUri   = logoUri.trim(),
+                    rosterCsv = rosterCsv
+                )
+            )
+        }
+    }
+
+    /** Remove a team from the local database. */
+    fun deleteTeam(id: String) {
+        viewModelScope.launch { savedTeamDao.deleteById(id) }
     }
 
     /**

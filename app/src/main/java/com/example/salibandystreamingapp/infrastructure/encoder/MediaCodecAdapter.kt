@@ -34,6 +34,10 @@ class MediaCodecAdapter @Inject constructor() : VideoEncoderPort {
     override fun configure(config: EncoderConfig) {
         // Release any previous instance first so we start clean.
         releaseCodecSafely()
+        // Clear stale SPS/PPS from the previous session so the new subscriber
+        // in startStream() doesn't immediately receive old codec parameters.
+        // The new codec will emit a fresh format-change event once it starts.
+        _videoInfo.resetReplayCache()
 
         val format = MediaFormat.createVideoFormat(
             MediaFormat.MIMETYPE_VIDEO_AVC,

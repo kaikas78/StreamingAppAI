@@ -63,4 +63,20 @@ interface ConfigurationPort {
     /** Hex color string for the banner text. Default: white. */
     suspend fun getGoalBannerTextColor(): String
     suspend fun saveGoalBannerTextColor(color: String)
+
+    // ── YouTube OAuth2 ───────────────────────────────────────────────────────
+    /** OAuth2 client ID (Desktop-app type) from Google Cloud Console. */
+    suspend fun getYouTubeOAuthClientId(): String
+    suspend fun saveYouTubeOAuthClientId(clientId: String)
+    /** YouTube broadcast ID for the currently selected scheduled broadcast. Null if not set. */
+    suspend fun getYouTubeBroadcastId(): String?
+    suspend fun saveYouTubeBroadcastId(id: String)
+    /** Short-lived access token. Empty string when not connected. */
+    suspend fun getYouTubeAccessToken(): String
+    suspend fun saveYouTubeAccessToken(token: String)
+    /** Long-lived refresh token used to renew the access token. */
+    suspend fun getYouTubeRefreshToken(): String
+    suspend fun saveYouTubeRefreshToken(token: String)
+    /** Clear both tokens (disconnect). */
+    suspend fun clearYouTubeTokens()
 }

@@ -8,8 +8,10 @@ import android.view.SurfaceView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -58,6 +60,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -160,14 +163,26 @@ fun StreamingScreen(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
 
-        // ── Layer 1: full-screen camera ──────────────────────────────────────
+        // ── Layer 1: full-screen camera with pinch-to-zoom ──────────────────
         // NOTE: only camera frames + the OpenGL scoreboard/ad overlays reach YouTube.
         // Everything in layers 2–5 is phone-screen-only.
+        var pinchZoom by remember { mutableFloatStateOf(uiState.zoomRatio) }
         CameraPreview(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(uiState.maxZoomRatio) {
+                    detectTransformGestures { _, _, zoomChange, _ ->
+                        val newZoom = (pinchZoom * zoomChange)
+                            .coerceIn(1.0f, uiState.maxZoomRatio.coerceAtLeast(1.0f))
+                        pinchZoom = newZoom
+                        viewModel.setZoom(newZoom)
+                    }
+                },
             onSurfaceReady = viewModel::startCameraPreview,
             onSurfaceDestroyed = viewModel::stopCameraPreview
         )
+        // Keep pinchZoom in sync when zoom changes from the +/- buttons
+        LaunchedEffect(uiState.zoomRatio) { pinchZoom = uiState.zoomRatio }
 
         // ── Layer 2: active advertisement preview (phone screen only) ────────
         // Shows the selected ad so the operator can see what viewers are watching.
@@ -179,6 +194,20 @@ fun StreamingScreen(
                 loading   = uiState.adLoading,
                 onDismiss = viewModel::toggleAdVisibility,
                 modifier  = Modifier.align(Alignment.Center)
+            )
+        }
+
+        // ── Layer 2b: zoom controls (phone screen only) ──────────────────────
+        // Visible only when the camera supports zoom (maxZoomRatio > 1.0).
+        if (uiState.maxZoomRatio > 1.0f) {
+            ZoomControls(
+                zoomRatio    = uiState.zoomRatio,
+                maxZoomRatio = uiState.maxZoomRatio,
+                onZoomIn     = { viewModel.setZoom(uiState.zoomRatio + 0.5f) },
+                onZoomOut    = { viewModel.setZoom(uiState.zoomRatio - 0.5f) },
+                modifier     = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 12.dp)
             )
         }
 
@@ -260,17 +289,20 @@ fun StreamingScreen(
             !uiState.torneopalEnabled
         ) {
             GoalTrackerChip(
-                expanded         = uiState.goalTrackerExpanded,
-                selectionStep    = uiState.goalSelectionStep,
-                pendingScorer    = uiState.pendingGoalScorer,
-                homeRoster       = uiState.homeRoster,
-                awayRoster       = uiState.awayRoster,
-                onToggleExpanded = viewModel::toggleGoalTracker,
-                onSelectScorer   = viewModel::selectGoalScorer,
-                onSelectPasser   = viewModel::selectGoalPasser,
-                onNoPasser       = viewModel::noGoalPasser,
-                onCancel         = viewModel::cancelGoalSelection,
-                modifier         = Modifier
+                expanded           = uiState.goalTrackerExpanded,
+                selectionStep      = uiState.goalSelectionStep,
+                pendingScorer      = uiState.pendingGoalScorer,
+                pendingGoalIsHome  = uiState.pendingGoalIsHome,
+                homeRoster         = uiState.homeRoster,
+                awayRoster         = uiState.awayRoster,
+                onToggleExpanded   = viewModel::toggleGoalTracker,
+                onSelectScorer     = viewModel::selectGoalScorer,
+                onSelectPasser     = viewModel::selectGoalPasser,
+                onNoPasser         = viewModel::noGoalPasser,
+                onUnknownHomeGoal  = { viewModel.selectUnknownGoalScorer(isHome = true) },
+                onUnknownAwayGoal  = { viewModel.selectUnknownGoalScorer(isHome = false) },
+                onCancel           = viewModel::cancelGoalSelection,
+                modifier           = Modifier
                     .align(Alignment.BottomStart)
                     .padding(start = 12.dp, bottom = 140.dp)
             )
@@ -510,12 +542,18 @@ private fun GoalTrackerChip(
     expanded: Boolean,
     selectionStep: GoalSelectionStep,
     pendingScorer: Player?,
+    /** true = scorer is home, false = away, null = not yet selected. */
+    pendingGoalIsHome: Boolean?,
     homeRoster: List<Player>,
     awayRoster: List<Player>,
     onToggleExpanded: () -> Unit,
     onSelectScorer: (Player) -> Unit,
     onSelectPasser: (Player) -> Unit,
     onNoPasser: () -> Unit,
+    /** Operator knows the home team scored but not which player. */
+    onUnknownHomeGoal: () -> Unit,
+    /** Operator knows the away team scored but not which player. */
+    onUnknownAwayGoal: () -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -549,20 +587,31 @@ private fun GoalTrackerChip(
         }
         Text(headerText, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
 
-        // Player buttons — home first, then away
-        val allPlayers: List<Pair<String, List<Player>>> = buildList {
-            if (homeRoster.isNotEmpty()) add("Koti" to homeRoster)
-            if (awayRoster.isNotEmpty()) add("Vieras" to awayRoster)
+        // ── Player buttons ────────────────────────────────────────────────
+        // During SELECTING_SCORER: show both teams.
+        // During SELECTING_PASSER: show only the scoring team (same-team constraint).
+        val visibleTeams: List<Pair<String, List<Player>>> = when (selectionStep) {
+            GoalSelectionStep.SELECTING_PASSER -> buildList {
+                when (pendingGoalIsHome) {
+                    true  -> if (homeRoster.isNotEmpty()) add("Koti" to homeRoster)
+                    false -> if (awayRoster.isNotEmpty()) add("Vieras" to awayRoster)
+                    null  -> Unit
+                }
+            }
+            else -> buildList {
+                if (homeRoster.isNotEmpty()) add("Koti" to homeRoster)
+                if (awayRoster.isNotEmpty()) add("Vieras" to awayRoster)
+            }
         }
 
-        for ((teamLabel, roster) in allPlayers) {
+        for ((teamLabel, roster) in visibleTeams) {
             Text(
                 teamLabel,
-                color    = textColor.copy(alpha = 0.55f),
-                fontSize = 10.sp,
+                color      = textColor.copy(alpha = 0.55f),
+                fontSize   = 10.sp,
                 fontWeight = FontWeight.SemiBold
             )
-            // Wrap player buttons in a flow-like Row grid (fixed 4 per row)
+            // 4-per-row grid
             roster.chunked(4).forEach { rowPlayers ->
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     for (player in rowPlayers) {
@@ -590,7 +639,7 @@ private fun GoalTrackerChip(
                                     maxLines   = 1
                                 )
                                 Text(
-                                    player.name.split(" ").last(), // surname only
+                                    player.name.split(" ").last(),
                                     fontSize = 8.sp,
                                     maxLines = 1
                                 )
@@ -601,7 +650,35 @@ private fun GoalTrackerChip(
             }
         }
 
-        // Bottom action row
+        // ── Unknown-scorer buttons (SELECTING_SCORER step only) ───────────
+        // Shown when rosters exist so the operator can mark a goal without
+        // knowing the exact player. Still records which team scored.
+        if (selectionStep == GoalSelectionStep.SELECTING_SCORER) {
+            val showHomeUnknown = homeRoster.isNotEmpty()
+            val showAwayUnknown = awayRoster.isNotEmpty()
+            if (showHomeUnknown || showAwayUnknown) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (showHomeUnknown) {
+                        OutlinedButton(
+                            onClick  = onUnknownHomeGoal,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("? Koti", color = textColor, fontSize = 11.sp)
+                        }
+                    }
+                    if (showAwayUnknown) {
+                        OutlinedButton(
+                            onClick  = onUnknownAwayGoal,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("? Vieras", color = textColor, fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── Bottom action row ─────────────────────────────────────────────
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (selectionStep == GoalSelectionStep.SELECTING_PASSER) {
                 OutlinedButton(
@@ -731,9 +808,6 @@ private fun DraggableScoreboardOverlay(
                     )
                 }
             }
-            .pointerInput(Unit) {
-                detectTapGestures { onToggleExpanded() }
-            }
     ) {
         if (expanded) {
             ExpandedScoreboardChip(
@@ -748,6 +822,7 @@ private fun DraggableScoreboardOverlay(
                 clockRunning        = clockRunning,
                 roundDisplayVisible = roundDisplayVisible,
                 clockVisible        = clockVisible,
+                onCollapse          = onToggleExpanded,
                 onToggleClock       = onToggleClock,
                 onSetClockTime      = onSetClockTime,
                 onIncrementPeriod   = onIncrementPeriod,
@@ -768,6 +843,7 @@ private fun DraggableScoreboardOverlay(
                 textColor           = textColor,
                 roundDisplayVisible = roundDisplayVisible,
                 clockVisible        = clockVisible,
+                onClick             = onToggleExpanded,
             )
         }
     }
@@ -789,11 +865,12 @@ private fun ScoreboardChip(
     modifier: Modifier = Modifier,
     roundDisplayVisible: Boolean = true,
     clockVisible: Boolean = true,
-
+    onClick: () -> Unit = {},
 ) {
     Row(
         modifier = modifier
             .background(bgColor, RoundedCornerShape(6.dp))
+            .clickable { onClick() }
             .padding(horizontal = 10.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -848,6 +925,7 @@ private fun ExpandedScoreboardChip(
     modifier: Modifier = Modifier,
     roundDisplayVisible: Boolean = true,
     clockVisible: Boolean = true,
+    onCollapse: () -> Unit = {},
     onToggleClock: () -> Unit,
     onSetClockTime: (Int) -> Unit,
     onIncrementPeriod: () -> Unit,
@@ -858,15 +936,17 @@ private fun ExpandedScoreboardChip(
     onDecrementAway: () -> Unit,
 ) {
     // Local state for the clock-edit dialog
-    var showClockEdit by remember { mutableStateOf(false) }
-    var clockInput    by remember { mutableStateOf("") }
-    var clockInputErr by remember { mutableStateOf(false) }
+    var showClockEdit  by remember { mutableStateOf(false) }
+    var minutesInput   by remember { mutableStateOf("") }
+    var secondsInput   by remember { mutableStateOf("") }
+    var clockInputErr  by remember { mutableStateOf(false) }
 
-    // Confirm helper — parses "MM:SS" or "M:SS", calls onSetClockTime, closes dialog
+    // Confirm helper — combines separate minute/second fields, calls onSetClockTime
     fun confirmClockEdit() {
-        val parsed = parseClockInput(clockInput)
-        if (parsed == null) { clockInputErr = true; return }
-        onSetClockTime(parsed)
+        val mm = minutesInput.toIntOrNull() ?: 0
+        val ss = secondsInput.toIntOrNull()
+        if (ss == null || ss > 59) { clockInputErr = true; return }
+        onSetClockTime(mm * 60 + ss)
         showClockEdit = false
     }
 
@@ -876,22 +956,52 @@ private fun ExpandedScoreboardChip(
             title   = { Text("Aseta peliaika") },
             text    = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    OutlinedTextField(
-                        value        = clockInput,
-                        onValueChange = { clockInput = it; clockInputErr = false },
-                        label        = { Text("Aika (M:SS tai MM:SS)") },
-                        placeholder  = { Text(formatClockUi(score.gameTimeSeconds)) },
-                        isError      = clockInputErr,
-                        singleLine   = true,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Number,
-                            imeAction    = ImeAction.Done
-                        ),
-                        keyboardActions = KeyboardActions(onDone = { confirmClockEdit() })
-                    )
+                    Row(
+                        verticalAlignment     = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value         = minutesInput,
+                            onValueChange = { v ->
+                                if (v.all(Char::isDigit) && v.length <= 3) {
+                                    minutesInput  = v
+                                    clockInputErr = false
+                                }
+                            },
+                            label       = { Text("Min") },
+                            singleLine  = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Number,
+                                imeAction    = ImeAction.Next
+                            ),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            ":",
+                            style    = androidx.compose.material3.MaterialTheme.typography.headlineMedium,
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        )
+                        OutlinedTextField(
+                            value         = secondsInput,
+                            onValueChange = { v ->
+                                if (v.all(Char::isDigit) && v.length <= 2) {
+                                    secondsInput  = v
+                                    clockInputErr = false
+                                }
+                            },
+                            label       = { Text("Sek") },
+                            singleLine  = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Number,
+                                imeAction    = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { confirmClockEdit() }),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                     if (clockInputErr) {
                         Text(
-                            "Virheellinen muoto — käytä esim. 5:30 tai 12:00",
+                            "Sekunnit 0–59",
                             color  = androidx.compose.material3.MaterialTheme.colorScheme.error,
                             style  = androidx.compose.material3.MaterialTheme.typography.bodySmall
                         )
@@ -913,8 +1023,12 @@ private fun ExpandedScoreboardChip(
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // Row 1 — score display
+        // Row 1 — score display (tap anywhere here to collapse)
         Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onCollapse() }
+                .padding(bottom = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -923,6 +1037,13 @@ private fun ExpandedScoreboardChip(
             Text("${score.homeGoals} – ${score.awayGoals}", color = textColor, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Text(awayShort, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             TeamLogo(url = awayLogoUrl, description = awayShort)
+            Spacer(Modifier.weight(1f))
+            Icon(
+                Icons.Default.Close,
+                contentDescription = "Sulje",
+                tint = textColor.copy(alpha = 0.5f),
+                modifier = Modifier.size(14.dp)
+            )
         }
 
         // Row 2 — score adjust controls (manual mode only)
@@ -994,20 +1115,25 @@ private fun ExpandedScoreboardChip(
                     fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                     modifier   = Modifier
                         .background(textColor.copy(alpha = 0.15f), RoundedCornerShape(4.dp))
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                        .pointerInput(Unit) {
-                            detectTapGestures {
-                                clockInput    = formatClockUi(score.gameTimeSeconds)
-                                clockInputErr = false
-                                showClockEdit = true
-                            }
+                        .clickable {
+                            minutesInput  = (score.gameTimeSeconds / 60).toString()
+                            secondsInput  = (score.gameTimeSeconds % 60).toString().padStart(2, '0')
+                            clockInputErr = false
+                            showClockEdit = true
                         }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
                 )
-                Text(
-                    "↑ muokkaa",
-                    color    = textColor.copy(alpha = 0.45f),
-                    fontSize = 10.sp
-                )
+                // Reset clock to 0:00
+                FilledTonalIconButton(
+                    onClick  = { onSetClockTime(0) },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Replay,
+                        contentDescription = "Nollaa kello",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
     }
@@ -1116,6 +1242,55 @@ private fun CameraPreview(
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+// ── Zoom controls widget ──────────────────────────────────────────────────────
+
+/**
+ * Vertical column with a + button, current zoom label, and − button.
+ * Semi-transparent so it doesn't occlude too much of the preview.
+ */
+@Composable
+private fun ZoomControls(
+    zoomRatio: Float,
+    maxZoomRatio: Float,
+    onZoomIn: () -> Unit,
+    onZoomOut: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .background(Color(0x88000000), RoundedCornerShape(24.dp))
+            .padding(vertical = 8.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        // Zoom in (+)
+        FilledTonalIconButton(
+            onClick  = onZoomIn,
+            enabled  = zoomRatio < maxZoomRatio,
+            modifier = Modifier.size(40.dp)
+        ) {
+            Icon(Icons.Default.Add, contentDescription = "Zoom in", tint = Color.White)
+        }
+
+        // Zoom level label e.g. "2.0×"
+        Text(
+            text  = "${"%.1f".format(zoomRatio)}×",
+            color = Color.White,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+
+        // Zoom out (−)
+        FilledTonalIconButton(
+            onClick  = onZoomOut,
+            enabled  = zoomRatio > 1.0f,
+            modifier = Modifier.size(40.dp)
+        ) {
+            Icon(Icons.Default.Remove, contentDescription = "Zoom out", tint = Color.White)
+        }
+    }
+}
 
 /**
  * Replay button shown in the top-right of the streaming screen.
