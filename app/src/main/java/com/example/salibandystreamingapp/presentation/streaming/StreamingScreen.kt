@@ -9,6 +9,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -575,10 +578,11 @@ private fun GoalTrackerChip(
     Column(
         modifier = modifier
             .background(bgColor, RoundedCornerShape(10.dp))
-            .padding(10.dp),
+            .padding(10.dp)
+            .heightIn(max = 380.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Header
+        // Header — fixed, always visible
         val headerText = when (selectionStep) {
             GoalSelectionStep.SELECTING_SCORER -> "⚽  Valitse maalin tekijä"
             GoalSelectionStep.SELECTING_PASSER ->
@@ -587,7 +591,7 @@ private fun GoalTrackerChip(
         }
         Text(headerText, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
 
-        // ── Player buttons ────────────────────────────────────────────────
+        // ── Scrollable player grid ────────────────────────────────────────
         // During SELECTING_SCORER: show both teams.
         // During SELECTING_PASSER: show only the scoring team (same-team constraint).
         val visibleTeams: List<Pair<String, List<Player>>> = when (selectionStep) {
@@ -604,45 +608,89 @@ private fun GoalTrackerChip(
             }
         }
 
-        for ((teamLabel, roster) in visibleTeams) {
-            Text(
-                teamLabel,
-                color      = textColor.copy(alpha = 0.55f),
-                fontSize   = 10.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            // 4-per-row grid
-            roster.chunked(4).forEach { rowPlayers ->
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for (player in rowPlayers) {
-                        val isScorerSelected = selectionStep == GoalSelectionStep.SELECTING_PASSER &&
-                            player.number == pendingScorer?.number
-                        FilledTonalButton(
-                            onClick  = {
-                                when (selectionStep) {
-                                    GoalSelectionStep.SELECTING_SCORER -> onSelectScorer(player)
-                                    GoalSelectionStep.SELECTING_PASSER -> if (!isScorerSelected) onSelectPasser(player)
-                                    else                               -> Unit
+        Column(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            for ((teamLabel, roster) in visibleTeams) {
+                val isHomeTeam = teamLabel == "Koti"
+                Text(
+                    teamLabel,
+                    color      = textColor.copy(alpha = 0.55f),
+                    fontSize   = 10.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                // Known players in a 4-per-row grid; unknown "?" button appended at the end
+                val playerButtonPadding = androidx.compose.foundation.layout.PaddingValues(
+                    horizontal = 4.dp, vertical = 4.dp
+                )
+                val unknownAction: () -> Unit = {
+                    when (selectionStep) {
+                        GoalSelectionStep.SELECTING_SCORER ->
+                            if (isHomeTeam) onUnknownHomeGoal() else onUnknownAwayGoal()
+                        GoalSelectionStep.SELECTING_PASSER -> onNoPasser()
+                        else -> Unit
+                    }
+                }
+                // Combine players with a sentinel null to represent the unknown slot
+                val slots: List<Player?> = roster + listOf(null)
+                slots.chunked(4).forEach { rowSlots ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        for (slot in rowSlots) {
+                            if (slot == null) {
+                                // ── Unknown player slot ───────────────────
+                                OutlinedButton(
+                                    onClick        = unknownAction,
+                                    modifier       = Modifier.width(62.dp),
+                                    contentPadding = playerButtonPadding,
+                                ) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            "?",
+                                            fontSize   = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color      = textColor.copy(alpha = 0.75f),
+                                            maxLines   = 1
+                                        )
+                                        Text(
+                                            "Tuntem.",
+                                            fontSize = 8.sp,
+                                            color    = textColor.copy(alpha = 0.75f),
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
-                            },
-                            enabled  = !isScorerSelected,
-                            modifier = Modifier.width(62.dp),
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                                horizontal = 4.dp, vertical = 4.dp
-                            )
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    "#${player.number}",
-                                    fontSize   = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines   = 1
-                                )
-                                Text(
-                                    player.name.split(" ").last(),
-                                    fontSize = 8.sp,
-                                    maxLines = 1
-                                )
+                            } else {
+                                val isScorerSelected = selectionStep == GoalSelectionStep.SELECTING_PASSER &&
+                                    slot.number == pendingScorer?.number
+                                FilledTonalButton(
+                                    onClick  = {
+                                        when (selectionStep) {
+                                            GoalSelectionStep.SELECTING_SCORER -> onSelectScorer(slot)
+                                            GoalSelectionStep.SELECTING_PASSER -> if (!isScorerSelected) onSelectPasser(slot)
+                                            else                               -> Unit
+                                        }
+                                    },
+                                    enabled        = !isScorerSelected,
+                                    modifier       = Modifier.width(62.dp),
+                                    contentPadding = playerButtonPadding,
+                                ) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            "#${slot.number}",
+                                            fontSize   = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines   = 1
+                                        )
+                                        Text(
+                                            slot.name.split(" ").last(),
+                                            fontSize = 8.sp,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -650,50 +698,12 @@ private fun GoalTrackerChip(
             }
         }
 
-        // ── Unknown-scorer buttons (SELECTING_SCORER step only) ───────────
-        // Shown when rosters exist so the operator can mark a goal without
-        // knowing the exact player. Still records which team scored.
-        if (selectionStep == GoalSelectionStep.SELECTING_SCORER) {
-            val showHomeUnknown = homeRoster.isNotEmpty()
-            val showAwayUnknown = awayRoster.isNotEmpty()
-            if (showHomeUnknown || showAwayUnknown) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (showHomeUnknown) {
-                        OutlinedButton(
-                            onClick  = onUnknownHomeGoal,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("? Koti", color = textColor, fontSize = 11.sp)
-                        }
-                    }
-                    if (showAwayUnknown) {
-                        OutlinedButton(
-                            onClick  = onUnknownAwayGoal,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("? Vieras", color = textColor, fontSize = 11.sp)
-                        }
-                    }
-                }
-            }
-        }
-
-        // ── Bottom action row ─────────────────────────────────────────────
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (selectionStep == GoalSelectionStep.SELECTING_PASSER) {
-                OutlinedButton(
-                    onClick  = onNoPasser,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Ei syöttäjää", color = textColor, fontSize = 11.sp)
-                }
-            }
-            OutlinedButton(
-                onClick  = onCancel,
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("Peruuta", color = textColor.copy(alpha = 0.7f), fontSize = 11.sp)
-            }
+        // ── Cancel — fixed at the bottom, always reachable ────────────────
+        OutlinedButton(
+            onClick  = onCancel,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Peruuta", color = textColor.copy(alpha = 0.7f), fontSize = 11.sp)
         }
     }
 }

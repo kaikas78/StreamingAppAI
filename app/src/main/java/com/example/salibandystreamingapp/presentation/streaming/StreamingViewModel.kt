@@ -260,7 +260,8 @@ class StreamingViewModel @Inject constructor(
             awayGoals = (current.awayGoals + awayDelta).coerceAtLeast(0),
             fetchedAt = System.currentTimeMillis()
         )
-        _uiState.update { it.copy(currentScore = updated) }
+        // A manual score adjustment discards any deferred goal — it would double-count.
+        _uiState.update { it.copy(currentScore = updated, pendingScoreIsHome = null) }
         val sessionId = _uiState.value.session?.id ?: return
 
         // Keep the encoded stream's scoreboard in sync with the manual adjustment.
@@ -521,10 +522,11 @@ class StreamingViewModel @Inject constructor(
             connectionTimeoutJob = null
             _uiState.update {
                 it.copy(
-                    streamStatus = StreamStatus.Idle,
-                    session      = null,
-                    isReplaying  = false,
-                    clockRunning = false,
+                    streamStatus       = StreamStatus.Idle,
+                    session            = null,
+                    isReplaying        = false,
+                    clockRunning       = false,
+                    pendingScoreIsHome = null,
                 )
             }
             previewSurface?.let { videoCapturePort.startPreview(it) }
@@ -542,6 +544,17 @@ class StreamingViewModel @Inject constructor(
 
     private fun startClock() {
         if (clockJob?.isActive == true) return
+        // Apply any deferred goal score now — the operator restarted the clock,
+        // meaning play has resumed, so the scoreboard should reflect the goal.
+        val pendingIsHome = _uiState.value.pendingScoreIsHome
+        if (pendingIsHome != null) {
+            adjustScore(
+                homeDelta      = if (pendingIsHome) 1 else 0,
+                awayDelta      = if (!pendingIsHome) 1 else 0,
+                suppressBanner = true,  // banner was already shown at goal-entry time
+            )
+            _uiState.update { it.copy(pendingScoreIsHome = null) }
+        }
         _uiState.update { it.copy(clockRunning = true) }
         clockJob = viewModelScope.launch {
             while (true) {
@@ -714,17 +727,10 @@ class StreamingViewModel @Inject constructor(
             gameTimeSeconds = score?.gameTimeSeconds ?: 0,
         ) else null
 
-        // In manual mode: increment the scoring team and push to scoreboard overlay.
-        // In Torneopal mode: the API sync handles the score; we don't double-count.
-        if (!state.torneopalEnabled) {
-            adjustScore(
-                homeDelta   = if (isHome) 1 else 0,
-                awayDelta   = if (!isHome) 1 else 0,
-                suppressBanner = true,   // banner shown below with player info
-            )
-        }
-
-        // Collapse the tracker and clear pending state.
+        // Collapse the tracker and store the pending score increment.
+        // In manual mode the score is NOT applied yet — it is deferred until the
+        // game clock is restarted so the scoreboard updates exactly when play resumes.
+        // In Torneopal mode the API handles the score, so nothing is stored.
         _uiState.update {
             it.copy(
                 goalSelectionStep         = GoalSelectionStep.IDLE,
@@ -732,6 +738,7 @@ class StreamingViewModel @Inject constructor(
                 pendingGoalIsHome         = null,
                 goalTrackerExpanded       = false,
                 clockWasRunningBeforeGoal = false,
+                pendingScoreIsHome        = if (!state.torneopalEnabled) isHome else null,
             )
         }
 

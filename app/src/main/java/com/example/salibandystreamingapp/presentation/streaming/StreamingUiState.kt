@@ -69,6 +69,13 @@ data class StreamingUiState(
     /** Whether the game clock was running at the moment the goal tracker was opened.
      *  Used to restore the clock state when the flow is cancelled or completed. */
     val clockWasRunningBeforeGoal: Boolean = false,
+    /**
+     * Committed but not-yet-applied score increment from the last goal entry.
+     * true = home team scored, false = away team scored, null = nothing pending.
+     * The increment is applied to the scoreboard only when the game clock is
+     * restarted, so the score changes at the exact moment play resumes.
+     */
+    val pendingScoreIsHome: Boolean? = null,
     // ── Camera zoom ───────────────────────────────────────────────────────
     /** Current zoom ratio (1.0 = no zoom). */
     val zoomRatio: Float = 1.0f,
