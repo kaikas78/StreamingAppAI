@@ -116,6 +116,9 @@ class StreamingViewModel @Inject constructor(
     /** Ticks the game clock every second while the period is in progress. */
     private var clockJob: Job? = null
 
+    /** Animates zoom from its current value to a target ratio. Cancelled on direct pinch input. */
+    private var zoomJob: Job? = null
+
     /**
      * Ring buffer that holds the last [replayDurationSeconds] (max 20 s) of
      * encoded packets. Fed from both the video and audio encoder flows while
@@ -202,9 +205,41 @@ class StreamingViewModel @Inject constructor(
      * zoom indicator responds without a round-trip.
      */
     fun setZoom(ratio: Float) {
+        // Cancel any in-progress smooth animation — direct pinch input takes over immediately.
+        zoomJob?.cancel()
+        zoomJob = null
         val clamped = ratio.coerceIn(1.0f, _uiState.value.maxZoomRatio.coerceAtLeast(1.0f))
         _uiState.update { it.copy(zoomRatio = clamped) }
         videoCapturePort.setZoomRatio(clamped)
+    }
+
+    /**
+     * Animate zoom from the current ratio to [targetRatio] over ~300 ms at ~60 fps
+     * using an ease-out curve so the motion decelerates naturally.
+     * Called by the +/− buttons; pinch gestures call [setZoom] directly (which
+     * cancels this animation immediately so they never conflict).
+     */
+    fun smoothZoomTo(targetRatio: Float) {
+        val clamped = targetRatio.coerceIn(1.0f, _uiState.value.maxZoomRatio.coerceAtLeast(1.0f))
+        val start   = _uiState.value.zoomRatio
+        if (start == clamped) return
+        zoomJob?.cancel()
+        zoomJob = viewModelScope.launch {
+            val durationMs = 300L
+            val frameMs    = 16L          // ~60 fps
+            val steps      = (durationMs / frameMs).toInt()
+            repeat(steps) { i ->
+                val t     = (i + 1).toFloat() / steps
+                val eased = 1f - (1f - t) * (1f - t)   // ease-out quadratic
+                val value = start + (clamped - start) * eased
+                _uiState.update { it.copy(zoomRatio = value) }
+                videoCapturePort.setZoomRatio(value)
+                delay(frameMs)
+            }
+            // Final snap to exact target value
+            _uiState.update { it.copy(zoomRatio = clamped) }
+            videoCapturePort.setZoomRatio(clamped)
+        }
     }
 
     // ── Manual score controls ─────────────────────────────────────────────
@@ -663,12 +698,11 @@ class StreamingViewModel @Inject constructor(
      * Finalise a goal entry:
      * 1. In manual mode (Torneopal disabled) increment the correct team's score.
      * 2. Show the goal banner if enabled.
-     * 3. Restart the clock if it was running before the goal tracker opened.
+     * 3. Leave the clock stopped — the operator must restart it manually when play resumes.
      */
     private fun submitGoalInternal(scorer: Player?, passer: Player?, isHome: Boolean) {
         val state         = _uiState.value
         val score         = state.currentScore
-        val wasRunning    = state.clockWasRunningBeforeGoal
 
         // Build goal event (omitted when scorer is unknown — banner shows generic text).
         val goalEvent = if (scorer != null) GoalEvent(
@@ -704,9 +738,7 @@ class StreamingViewModel @Inject constructor(
         if (state.goalNotificationEnabled) {
             showGoalBanner(goalEvent)   // null goalEvent → banner without player info
         }
-
-        // Restart the clock now that the entry is complete.
-        if (wasRunning) startClock()
+        // Clock stays stopped — operator presses play when the game resumes.
     }
 
     /**

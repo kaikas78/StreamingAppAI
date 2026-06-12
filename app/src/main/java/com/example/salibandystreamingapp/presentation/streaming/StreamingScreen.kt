@@ -203,8 +203,8 @@ fun StreamingScreen(
             ZoomControls(
                 zoomRatio    = uiState.zoomRatio,
                 maxZoomRatio = uiState.maxZoomRatio,
-                onZoomIn     = { viewModel.setZoom(uiState.zoomRatio + 0.5f) },
-                onZoomOut    = { viewModel.setZoom(uiState.zoomRatio - 0.5f) },
+                onZoomIn     = { viewModel.smoothZoomTo(uiState.zoomRatio + 0.5f) },
+                onZoomOut    = { viewModel.smoothZoomTo(uiState.zoomRatio - 0.5f) },
                 modifier     = Modifier
                     .align(Alignment.CenterEnd)
                     .padding(end = 12.dp)
