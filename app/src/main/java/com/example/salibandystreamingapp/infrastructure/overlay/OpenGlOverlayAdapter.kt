@@ -1,7 +1,12 @@
 package com.example.salibandystreamingapp.infrastructure.overlay
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.SurfaceTexture
+import android.graphics.Typeface
 import android.opengl.EGL14
 import android.util.Log
 import android.opengl.EGLConfig
@@ -74,9 +79,11 @@ class OpenGlOverlayAdapter @Inject constructor(
     private var scoreboardTexId     = 0
     private var adTexId             = 0
     private var goalBannerTexId     = 0
+    private var replayTexId         = 0
     private var scoreboardUploaded  = false
     private var adUploaded          = false
     private var goalBannerUploaded  = false
+    private var replayUploaded      = false
 
     // ── GL programs + VBOs ────────────────────────────────────────────────
     private var oesProgram      = 0    // draws OES camera texture full-screen
@@ -85,6 +92,7 @@ class OpenGlOverlayAdapter @Inject constructor(
     private var scoreboardVbo   = 0
     private var adVbo           = 0
     private var goalBannerVbo   = 0
+    private var replayVbo       = 0
 
     // ── Cached GL attribute / uniform locations ───────────────────────────
     // glGetAttribLocation / glGetUniformLocation are called every frame if not
@@ -106,11 +114,13 @@ class OpenGlOverlayAdapter @Inject constructor(
     private var pendingScoreboardBitmap  : Bitmap? = null
     private var pendingAdBitmap          : Bitmap? = null
     private var pendingGoalBannerBitmap  : Bitmap? = null
-    private var showScoreboard   = false
-    private var showAd           = false
-    private var showGoalBanner   = false
-    private var frameWidth       = 0
-    private var frameHeight      = 0
+    private var pendingReplayBitmap      : Bitmap? = null
+    private var showScoreboard        = false
+    private var showAd                = false
+    private var showGoalBanner        = false
+    private var showReplayIndicator   = false
+    private var frameWidth            = 0
+    private var frameHeight           = 0
 
     // ── Dedicated GL thread ───────────────────────────────────────────────
     private val glThread  = HandlerThread("GL-Overlay").also { it.start() }
@@ -177,6 +187,19 @@ class OpenGlOverlayAdapter @Inject constructor(
         }
     }
 
+    override fun updateReplayIndicator(visible: Boolean) {
+        if (visible) {
+            val bitmap = renderReplayBadge()
+            glHandler.post {
+                pendingReplayBitmap?.recycle()
+                pendingReplayBitmap = bitmap
+                showReplayIndicator = true
+            }
+        } else {
+            glHandler.post { showReplayIndicator = false }
+        }
+    }
+
     /**
      * Move the scoreboard quad to a new position in the stream.
      *
@@ -188,8 +211,8 @@ class OpenGlOverlayAdapter @Inject constructor(
     override fun updateScoreboardPosition(normX: Float, normY: Float) {
         glHandler.post {
             if (frameWidth == 0 || frameHeight == 0) return@post   // not initialised yet
-            val quadW  = 480
-            val quadH  = 110
+            val quadW  = 720
+            val quadH  = 80
             // Map normalized top-left (screen space, y down) → stream pixel left / bottom
             // Stream pixel left: simple horizontal scaling
             val left   = (normX * frameWidth).roundToInt()
@@ -235,13 +258,13 @@ class OpenGlOverlayAdapter @Inject constructor(
             if (oesProgram    != 0) { GLES20.glDeleteProgram(oesProgram);    oesProgram    = 0 }
             if (overlayProgram != 0) { GLES20.glDeleteProgram(overlayProgram); overlayProgram = 0 }
 
-            val texIds = intArrayOf(cameraOesTexId, scoreboardTexId, adTexId, goalBannerTexId)
+            val texIds = intArrayOf(cameraOesTexId, scoreboardTexId, adTexId, goalBannerTexId, replayTexId)
             if (texIds.any { it != 0 }) GLES20.glDeleteTextures(texIds.size, texIds, 0)
-            cameraOesTexId = 0; scoreboardTexId = 0; adTexId = 0; goalBannerTexId = 0
+            cameraOesTexId = 0; scoreboardTexId = 0; adTexId = 0; goalBannerTexId = 0; replayTexId = 0
 
-            val vboIds = intArrayOf(fullscreenVbo, scoreboardVbo, adVbo, goalBannerVbo)
+            val vboIds = intArrayOf(fullscreenVbo, scoreboardVbo, adVbo, goalBannerVbo, replayVbo)
             if (vboIds.any { it != 0 }) GLES20.glDeleteBuffers(vboIds.size, vboIds, 0)
-            fullscreenVbo = 0; scoreboardVbo = 0; adVbo = 0; goalBannerVbo = 0
+            fullscreenVbo = 0; scoreboardVbo = 0; adVbo = 0; goalBannerVbo = 0; replayVbo = 0
 
             if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
                 EGL14.eglMakeCurrent(
@@ -259,17 +282,20 @@ class OpenGlOverlayAdapter @Inject constructor(
             eglSurface = EGL14.EGL_NO_SURFACE
 
             // Reset overlay state so the next initialize() starts clean
-            scoreboardUploaded = false
-            adUploaded         = false
-            goalBannerUploaded = false
-            showScoreboard     = false
-            showAd             = false
-            showGoalBanner     = false
+            scoreboardUploaded  = false
+            adUploaded          = false
+            goalBannerUploaded  = false
+            replayUploaded      = false
+            showScoreboard      = false
+            showAd              = false
+            showGoalBanner      = false
+            showReplayIndicator = false
             pendingScoreboardBitmap?.recycle(); pendingScoreboardBitmap = null
             // Clear the ad bitmap reference BEFORE releasing the cache so the
             // next renderOneFrame() call never touches a recycled bitmap.
             pendingAdBitmap = null
             pendingGoalBannerBitmap?.recycle(); pendingGoalBannerBitmap = null
+            pendingReplayBitmap?.recycle(); pendingReplayBitmap = null
             Matrix.setIdentityM(oesGeoRotMatrix, 0)
             frameWidth  = 0
             frameHeight = 0
@@ -338,12 +364,13 @@ class OpenGlOverlayAdapter @Inject constructor(
         surfaceTexture    = st
         cameraInputSurface = Surface(st)
 
-        // 6. 2-D overlay textures (scoreboard + ad + goal banner)
-        val texIds = IntArray(3)
-        GLES20.glGenTextures(3, texIds, 0)
+        // 6. 2-D overlay textures (scoreboard + ad + goal banner + replay)
+        val texIds = IntArray(4)
+        GLES20.glGenTextures(4, texIds, 0)
         scoreboardTexId  = texIds[0]
         adTexId          = texIds[1]
         goalBannerTexId  = texIds[2]
+        replayTexId      = texIds[3]
         for (id in texIds) {
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
@@ -380,13 +407,13 @@ class OpenGlOverlayAdapter @Inject constructor(
 
         // 9. Upload geometry (x, y, u, v per vertex — TRIANGLE_STRIP)
         fullscreenVbo = uploadVbo(FULLSCREEN_QUAD)
-        // Scoreboard: 480 × 110 px, horizontally centred, 20 px below the top edge.
+        // Scoreboard: 720 × 80 px, horizontally centred, 20 px below the top edge.
         // In OpenGL's bottom-up coordinate system "bottom" = distance from the
         // bottom of the frame, so top-of-frame minus height minus margin:
-        //   bottom = h - scoreboardH - topMargin  = h - 110 - 20
-        //   left   = (w - scoreboardW) / 2         = (w - 480) / 2
+        //   bottom = h - scoreboardH - topMargin  = h - 80 - 20
+        //   left   = (w - scoreboardW) / 2         = (w - 720) / 2
         scoreboardVbo = uploadVbo(
-            overlayRect(w, h, left = (w - 480) / 2, bottom = h - 110 - 20, quadW = 480, quadH = 110)
+            overlayRect(w, h, left = (w - 720) / 2, bottom = h - 80 - 20, quadW = 720, quadH = 80)
         )
         // Ad: full-screen
         adVbo = uploadVbo(FULLSCREEN_QUAD)
@@ -394,6 +421,11 @@ class OpenGlOverlayAdapter @Inject constructor(
         // Goal banner: 720 × 110 px, bottom-centre, 30 px above the bottom edge
         goalBannerVbo = uploadVbo(
             overlayRect(w, h, left = (w - 720) / 2, bottom = 30, quadW = 720, quadH = 110)
+        )
+
+        // Replay badge: 220 × 60 px, upper-left corner with 20 px margin
+        replayVbo = uploadVbo(
+            overlayRect(w, h, left = 20, bottom = h - 60 - 20, quadW = 220, quadH = 60)
         )
 
         GLES20.glViewport(0, 0, w, h)
@@ -448,6 +480,17 @@ class OpenGlOverlayAdapter @Inject constructor(
             pendingGoalBannerBitmap = null
             goalBannerUploaded = true
         }
+        pendingReplayBitmap?.let { bmp ->
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, replayTexId)
+            if (!replayUploaded) {
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            } else {
+                GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bmp)
+            }
+            bmp.recycle()
+            pendingReplayBitmap = null
+            replayUploaded = true
+        }
 
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
@@ -481,6 +524,11 @@ class OpenGlOverlayAdapter @Inject constructor(
         if (showGoalBanner && goalBannerUploaded) {
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, goalBannerTexId)
             drawVbo(goalBannerVbo, ovPosLoc, ovTcLoc)
+        }
+        // Replay badge: upper-left corner, only shown during replay
+        if (showReplayIndicator && replayUploaded) {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, replayTexId)
+            drawVbo(replayVbo, ovPosLoc, ovTcLoc)
         }
         GLES20.glDisable(GLES20.GL_BLEND)
 
@@ -538,6 +586,31 @@ class OpenGlOverlayAdapter @Inject constructor(
             x0, y1, 0f, 0f,   // top-left
             x1, y1, 1f, 0f    // top-right
         )
+    }
+
+    /**
+     * Renders a small "REPLAY" badge bitmap (220 × 60 px) suitable for the
+     * upper-left corner of the stream. Called off the GL thread; result is
+     * posted to [pendingReplayBitmap] for upload during [renderOneFrame].
+     */
+    private fun renderReplayBadge(): Bitmap {
+        val w = 220; val h = 60
+        val bm = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bm)
+
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(200, 220, 40, 40)   // semi-transparent red
+        }
+        canvas.drawRoundRect(RectF(0f, 0f, w.toFloat(), h.toFloat()), 10f, 10f, bgPaint)
+
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color     = Color.WHITE
+            textSize  = 32f
+            typeface  = Typeface.DEFAULT_BOLD
+            textAlign = Paint.Align.CENTER
+        }
+        canvas.drawText("REPLAY", w / 2f, h / 2f + textPaint.textSize / 3f, textPaint)
+        return bm
     }
 
     private fun buildProgram(vertSrc: String, fragSrc: String): Int {

@@ -37,6 +37,12 @@ interface OverlayRendererPort {
     fun updateGoalBanner(event: GoalEvent?)
 
     /**
+     * Show or hide the "REPLAY" badge in the upper-left corner of the stream.
+     * Call with [visible] = true when a replay starts and false when it ends.
+     */
+    fun updateReplayIndicator(visible: Boolean)
+
+    /**
      * Move the scoreboard overlay to a new position in the encoded stream.
      *
      * [normX] and [normY] are the top-left corner of the scoreboard expressed as

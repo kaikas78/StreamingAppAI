@@ -11,7 +11,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -62,6 +66,24 @@ class SettingsViewModel @Inject constructor(
     init {
         loadSettings()
         observeOAuthCallback()
+        autoSaveOnChange()
+    }
+
+    /**
+     * Watches the [isSaved] flag. Whenever it flips to false (the user changed
+     * something), waits 500 ms for further changes to settle, then persists
+     * automatically. This makes every slider drag and toggle durable across
+     * app restarts without requiring an explicit "Save" tap.
+     */
+    private fun autoSaveOnChange() {
+        _uiState
+            .map { it.isSaved }
+            .distinctUntilChanged()
+            .filter { isSaved -> !isSaved }
+            .debounce(500)
+            .onEach { saveSettings() }
+            .catch { }
+            .launchIn(viewModelScope)
     }
 
     private fun loadSettings() {
@@ -79,7 +101,7 @@ class SettingsViewModel @Inject constructor(
                     goalNotificationEnabled    = configurationPort.isGoalNotificationEnabled(),
                     goalBannerBgColor          = configurationPort.getGoalBannerBgColor(),
                     goalBannerTextColor        = configurationPort.getGoalBannerTextColor(),
-                    goalBannerDurationSeconds  = configurationPort.getGoalBannerDurationSeconds(),
+                    goalBannerDurationSeconds  = configurationPort.getGoalBannerDurationSeconds().coerceIn(5, 20),
                     maxRoundTimeMinutes     = configurationPort.getMaxRoundTimeMinutes(),
                     roundDisplayVisible     = configurationPort.isRoundDisplayVisible(),
                     clockVisible            = configurationPort.isClockVisible(),

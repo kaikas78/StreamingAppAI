@@ -150,7 +150,7 @@ class DataStoreConfigAdapter @Inject constructor(
         dataStore.data.first()[Keys.GOAL_BANNER_DURATION_SECS] ?: 15
 
     override suspend fun saveGoalBannerDurationSeconds(seconds: Int) {
-        dataStore.edit { prefs -> prefs[Keys.GOAL_BANNER_DURATION_SECS] = seconds.coerceIn(5, 60) }
+        dataStore.edit { prefs -> prefs[Keys.GOAL_BANNER_DURATION_SECS] = seconds.coerceIn(5, 20) }
     }
 
     // ── Replay ────────────────────────────────────────────────────────────

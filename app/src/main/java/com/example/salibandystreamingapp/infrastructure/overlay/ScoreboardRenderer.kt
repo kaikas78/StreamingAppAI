@@ -20,14 +20,14 @@ import com.example.salibandystreamingapp.domain.model.ScoreboardState
  * so the user's Settings choices are reflected in the actual stream.
  */
 class ScoreboardRenderer(
-    private val width: Int  = 560,
-    private val height: Int = 72
+    private val width: Int  = 720,
+    private val height: Int = 80
 ) {
     // Paints are recreated per render with the state's colors, so we keep
     // them as lateinit fields to avoid allocating new objects every frame.
     private val bgPaint       = Paint(Paint.ANTI_ALIAS_FLAG)
     private val scorePaint    = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize  = 40f
+        textSize  = 36f
         typeface  = Typeface.DEFAULT_BOLD
         textAlign = Paint.Align.CENTER
     }
@@ -52,7 +52,7 @@ class ScoreboardRenderer(
     // Reusable geometry objects — allocated once so render() doesn't create
     // short-lived heap objects on every clock tick (30+ calls per minute).
     private val bgRect      = RectF(0f, 0f, width.toFloat(), height.toFloat())
-    private val awayBounds  = android.graphics.Rect()
+    private val textBounds  = android.graphics.Rect()
 
     fun render(state: ScoreboardState): Bitmap {
         val bgColor   = parseHexColor(state.bgColorHex,   Color.argb(204, 0, 0, 0))
@@ -73,23 +73,32 @@ class ScoreboardRenderer(
 
         canvas.drawRoundRect(bgRect, 12f, 12f, bgPaint)
 
-        // ── Score section (left 370 px) ──────────────────────────────────
-        val scoreAreaRight = 370f
+        // ── Score section (left 490 px) ───────────────────────────────────
+        // Layout:  [HOME name]  [N – N score centered]  [AWAY name]
+        // Wider section gives enough room for 4–5 character team names next
+        // to the score without any overlap.
+        val scoreAreaRight = 490f
+        val scoreCenterX   = scoreAreaRight / 2f      // 245
 
-        canvas.drawText(state.homeTeam.shortName, 16f, midY + teamPaint.textSize / 3f, teamPaint)
-
+        val homeText = state.homeTeam.shortName
+        val awayText = state.awayTeam.shortName
         val scoreText = "${state.score.homeGoals}  –  ${state.score.awayGoals}"
-        canvas.drawText(scoreText, scoreAreaRight / 2f, midY + scorePaint.textSize / 3f, scorePaint)
 
-        teamPaint.getTextBounds(state.awayTeam.shortName, 0, state.awayTeam.shortName.length, awayBounds)
-        canvas.drawText(
-            state.awayTeam.shortName,
-            scoreAreaRight - 16f - awayBounds.width(),
-            midY + teamPaint.textSize / 3f,
-            teamPaint
-        )
+        val textBaseY = midY + teamPaint.textSize / 3f
 
-        // ── Period + clock section (right 190 px) ─────────────────────────
+        // Home name — left-aligned with padding
+        teamPaint.textAlign = Paint.Align.LEFT
+        canvas.drawText(homeText, 16f, textBaseY, teamPaint)
+
+        // Score — centred in the score section
+        canvas.drawText(scoreText, scoreCenterX, midY + scorePaint.textSize / 3f, scorePaint)
+
+        // Away name — right-aligned with padding
+        teamPaint.textAlign = Paint.Align.RIGHT
+        canvas.drawText(awayText, scoreAreaRight - 16f, textBaseY, teamPaint)
+        teamPaint.textAlign = Paint.Align.LEFT   // reset
+
+        // ── Period + clock section (right 230 px) ─────────────────────────
         val showRound = state.roundDisplayVisible
         val showClock = state.clockVisible
 

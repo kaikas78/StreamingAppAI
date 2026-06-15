@@ -804,6 +804,7 @@ class StreamingViewModel @Inject constructor(
         replayJob = viewModelScope.launch {
             // Gate live video NOW — immediately followed by the first replay packet.
             isReplayingFlag = true
+            overlayRendererPort.updateReplayIndicator(true)
             _uiState.update { it.copy(isReplaying = true, replayProgress = 0f) }
 
             // ── Send replay VIDEO only, wall-clock timed ──────────────────
@@ -841,6 +842,7 @@ class StreamingViewModel @Inject constructor(
             streamPublisherPort.armKeyFrameGate()
             // 3. Release the live video gate — the first IDR passes through;
             //    all preceding delta frames are silently discarded.
+            overlayRendererPort.updateReplayIndicator(false)
             isReplayingFlag = false
             _uiState.update { it.copy(isReplaying = false, replayProgress = 0f) }
         }

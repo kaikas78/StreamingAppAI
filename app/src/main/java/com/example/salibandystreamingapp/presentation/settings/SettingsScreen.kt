@@ -361,8 +361,8 @@ fun SettingsScreen(
             Slider(
                 value        = uiState.goalBannerDurationSeconds.toFloat(),
                 onValueChange = { viewModel.onGoalBannerDurationChange(it.toInt()) },
-                valueRange   = 5f..60f,
-                steps        = 54,   // 5,6,7…60 = 56 values → 54 steps
+                valueRange   = 5f..20f,
+                steps        = 14,   // 5,6,7…20 = 16 values → 14 steps
                 modifier     = Modifier.fillMaxWidth()
             )
 
