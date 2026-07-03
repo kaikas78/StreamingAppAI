@@ -802,9 +802,15 @@ class StreamingViewModel @Inject constructor(
 
         replayJob?.cancel()
         replayJob = viewModelScope.launch {
-            // Gate live video NOW — immediately followed by the first replay packet.
-            isReplayingFlag = true
+            // Show REPLAY badge in the live feed BEFORE gating it so the badge
+            // actually reaches YouTube.  Pre-encoded replay packets don't pass
+            // through the GL compositor, so the badge must be burned into a few
+            // live frames first.  ~120 ms ≈ 3-4 frames at 30 fps.
             overlayRendererPort.updateReplayIndicator(true)
+            delay(120)
+
+            // Gate live video — immediately followed by the first replay packet.
+            isReplayingFlag = true
             _uiState.update { it.copy(isReplaying = true, replayProgress = 0f) }
 
             // ── Send replay VIDEO only, wall-clock timed ──────────────────
@@ -842,9 +848,12 @@ class StreamingViewModel @Inject constructor(
             streamPublisherPort.armKeyFrameGate()
             // 3. Release the live video gate — the first IDR passes through;
             //    all preceding delta frames are silently discarded.
-            overlayRendererPort.updateReplayIndicator(false)
             isReplayingFlag = false
             _uiState.update { it.copy(isReplaying = false, replayProgress = 0f) }
+            // Keep the badge visible briefly in the live stream so viewers can
+            // see when replay ends (~2 s is enough to read it).
+            delay(2000)
+            overlayRendererPort.updateReplayIndicator(false)
         }
     }
 

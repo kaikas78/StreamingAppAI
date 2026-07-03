@@ -2,6 +2,7 @@ package com.example.salibandystreamingapp.infrastructure.di
 
 import com.example.salibandystreamingapp.domain.port.inbound.ConfigureOverlayUseCase
 import com.example.salibandystreamingapp.domain.port.inbound.FetchLastGoalUseCase
+import com.example.salibandystreamingapp.domain.port.inbound.FetchTeamRosterUseCase
 import com.example.salibandystreamingapp.domain.port.inbound.ManageAdvertisementsUseCase
 import com.example.salibandystreamingapp.domain.port.inbound.SelectGameUseCase
 import com.example.salibandystreamingapp.domain.port.inbound.StartStreamUseCase
@@ -10,6 +11,7 @@ import com.example.salibandystreamingapp.domain.port.inbound.SyncScoreUseCase
 import com.example.salibandystreamingapp.domain.port.inbound.UpdateScoreManuallyUseCase
 import com.example.salibandystreamingapp.domain.usecase.ConfigureOverlayUseCaseImpl
 import com.example.salibandystreamingapp.domain.usecase.FetchLastGoalUseCaseImpl
+import com.example.salibandystreamingapp.domain.usecase.FetchTeamRosterUseCaseImpl
 import com.example.salibandystreamingapp.domain.usecase.ManageAdvertisementsUseCaseImpl
 import com.example.salibandystreamingapp.domain.usecase.SelectGameUseCaseImpl
 import com.example.salibandystreamingapp.domain.usecase.StartStreamUseCaseImpl
@@ -49,4 +51,7 @@ abstract class DomainModule {
 
     @Binds @Singleton
     abstract fun bindFetchLastGoalUseCase(impl: FetchLastGoalUseCaseImpl): FetchLastGoalUseCase
+
+    @Binds @Singleton
+    abstract fun bindFetchTeamRosterUseCase(impl: FetchTeamRosterUseCaseImpl): FetchTeamRosterUseCase
 }

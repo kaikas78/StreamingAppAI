@@ -95,6 +95,7 @@ dependencies {
 
     // Image loading
     implementation(libs.coil.compose)
+    implementation(libs.androidx.exifinterface)
 
     // RTMP Streaming
     implementation(libs.root.encoder)

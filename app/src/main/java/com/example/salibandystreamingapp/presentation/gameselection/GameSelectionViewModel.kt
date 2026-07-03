@@ -7,6 +7,7 @@ import com.example.salibandystreamingapp.domain.model.GameId
 import com.example.salibandystreamingapp.domain.model.SavedTeam
 import com.example.salibandystreamingapp.domain.model.Team
 import com.example.salibandystreamingapp.domain.model.TeamId
+import com.example.salibandystreamingapp.domain.port.inbound.FetchTeamRosterUseCase
 import com.example.salibandystreamingapp.domain.port.inbound.SelectGameUseCase
 import com.example.salibandystreamingapp.domain.port.outbound.ConfigurationPort
 import com.example.salibandystreamingapp.infrastructure.storage.db.SavedTeamDao
@@ -22,9 +23,20 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 import javax.inject.Inject
 
+/** Result of fetching a roster from Torneopal for a single field (home or away). */
+data class FetchedRoster(val csv: String, val requestId: Long = System.nanoTime())
+
+/** UI-visible state for the "Hae Torneopalista" roster fetch action. */
+sealed class RosterFetchState {
+    object Idle : RosterFetchState()
+    object Loading : RosterFetchState()
+    data class Error(val message: String) : RosterFetchState()
+}
+
 @HiltViewModel
 class GameSelectionViewModel @Inject constructor(
     private val selectGameUseCase: SelectGameUseCase,
+    private val fetchTeamRosterUseCase: FetchTeamRosterUseCase,
     private val configurationPort: ConfigurationPort,
     private val savedTeamDao: SavedTeamDao
 ) : ViewModel() {
@@ -48,6 +60,17 @@ class GameSelectionViewModel @Inject constructor(
 
     private val _savedAwayRosterCsv = MutableStateFlow("")
     val savedAwayRosterCsv: StateFlow<String> = _savedAwayRosterCsv.asStateFlow()
+
+    /** Loading/error state for the "Hae Torneopalista" roster fetch buttons. */
+    private val _rosterFetchState = MutableStateFlow<RosterFetchState>(RosterFetchState.Idle)
+    val rosterFetchState: StateFlow<RosterFetchState> = _rosterFetchState.asStateFlow()
+
+    /** Emits a new value each time a home/away roster fetch from Torneopal succeeds. */
+    private val _fetchedHomeRosterCsv = MutableStateFlow<FetchedRoster?>(null)
+    val fetchedHomeRosterCsv: StateFlow<FetchedRoster?> = _fetchedHomeRosterCsv.asStateFlow()
+
+    private val _fetchedAwayRosterCsv = MutableStateFlow<FetchedRoster?>(null)
+    val fetchedAwayRosterCsv: StateFlow<FetchedRoster?> = _fetchedAwayRosterCsv.asStateFlow()
 
     /** All persisted teams, ordered alphabetically, available for prefill. */
     val savedTeams: StateFlow<List<SavedTeam>> = savedTeamDao.getAll()
@@ -87,6 +110,32 @@ class GameSelectionViewModel @Inject constructor(
         viewModelScope.launch {
             configurationPort.saveHomeTeamRosterCsv(homeCsv)
             configurationPort.saveAwayTeamRosterCsv(awayCsv)
+        }
+    }
+
+    /** Fetch [teamId]'s roster from Torneopal and expose it as CSV for the home roster field. */
+    fun fetchHomeRosterFromTorneopal(teamId: TeamId) = fetchRosterFromTorneopal(teamId, isHome = true)
+
+    /** Fetch [teamId]'s roster from Torneopal and expose it as CSV for the away roster field. */
+    fun fetchAwayRosterFromTorneopal(teamId: TeamId) = fetchRosterFromTorneopal(teamId, isHome = false)
+
+    private fun fetchRosterFromTorneopal(teamId: TeamId, isHome: Boolean) {
+        viewModelScope.launch {
+            _rosterFetchState.value = RosterFetchState.Loading
+            fetchTeamRosterUseCase.execute(teamId)
+                .onSuccess { players ->
+                    val csv = players.joinToString("\n") { "${it.number},${it.name}" }
+                    if (isHome) {
+                        _fetchedHomeRosterCsv.value = FetchedRoster(csv)
+                    } else {
+                        _fetchedAwayRosterCsv.value = FetchedRoster(csv)
+                    }
+                    _rosterFetchState.value = RosterFetchState.Idle
+                }
+                .onFailure { error ->
+                    _rosterFetchState.value =
+                        RosterFetchState.Error(error.message ?: "Kokoonpanon haku Torneopalista epäonnistui")
+                }
         }
     }
 

@@ -4,6 +4,7 @@ import com.example.salibandystreamingapp.domain.model.Game
 import com.example.salibandystreamingapp.domain.model.GameId
 import com.example.salibandystreamingapp.domain.model.GoalEvent
 import com.example.salibandystreamingapp.domain.model.Period
+import com.example.salibandystreamingapp.domain.model.Player
 import com.example.salibandystreamingapp.domain.model.Score
 import com.example.salibandystreamingapp.domain.model.Team
 import com.example.salibandystreamingapp.domain.model.TeamId
@@ -58,6 +59,17 @@ class TorneopalApiAdapter @Inject constructor(
         }
     }
 
+    override suspend fun getTeamRoster(teamId: TeamId): Result<List<Player>> {
+        if (!configurationPort.isTorneopalEnabled()) {
+            return Result.success(MockData.roster(teamId))
+        }
+        return runCatching {
+            val dto = apiService.getTeam(teamId.value)
+                ?: return Result.failure(IllegalStateException("No roster data for team ${teamId.value}"))
+            TorneopalMapper.mapRoster(dto)
+        }
+    }
+
     // ── Mock data used when Torneopal is disabled ──────────────────────────
     private object MockData {
         private fun team(id: String, name: String, short: String) =
@@ -96,6 +108,12 @@ class TorneopalApiAdapter @Inject constructor(
             period = Period.NotStarted,
             gameTimeSeconds = 0,
             fetchedAt = System.currentTimeMillis()
+        )
+
+        fun roster(teamId: TeamId): List<Player> = listOf(
+            Player(1, "Maalivahti [MOCK]"),
+            Player(7, "Mäkinen [MOCK]"),
+            Player(15, "Virtanen [MOCK]"),
         )
     }
 }

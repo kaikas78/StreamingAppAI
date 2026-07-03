@@ -3,12 +3,41 @@ package com.example.salibandystreamingapp.infrastructure.overlay
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.util.Log
+import androidx.exifinterface.media.ExifInterface
 import com.example.salibandystreamingapp.domain.model.Advertisement
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.ByteArrayInputStream
 import javax.inject.Inject
+
+private const val TAG = "LocalAdRenderer"
+
+/**
+ * Rotation/flip implied by an EXIF `Orientation` tag value, decoupled from any
+ * Android Bitmap/Matrix API so it can be unit tested on the plain JVM.
+ */
+internal data class ExifTransform(
+    val rotationDegrees: Int = 0,
+    val flipHorizontal: Boolean = false,
+    val flipVertical: Boolean = false,
+) {
+    val isIdentity: Boolean get() = rotationDegrees == 0 && !flipHorizontal && !flipVertical
+}
+
+/** Maps an [ExifInterface] `TAG_ORIENTATION` value to the transform needed to display it upright. */
+internal fun exifTransformFor(orientation: Int): ExifTransform = when (orientation) {
+    ExifInterface.ORIENTATION_ROTATE_90       -> ExifTransform(rotationDegrees = 90)
+    ExifInterface.ORIENTATION_ROTATE_180      -> ExifTransform(rotationDegrees = 180)
+    ExifInterface.ORIENTATION_ROTATE_270      -> ExifTransform(rotationDegrees = 270)
+    ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> ExifTransform(flipHorizontal = true)
+    ExifInterface.ORIENTATION_FLIP_VERTICAL   -> ExifTransform(flipVertical = true)
+    ExifInterface.ORIENTATION_TRANSPOSE       -> ExifTransform(rotationDegrees = 90, flipHorizontal = true)
+    ExifInterface.ORIENTATION_TRANSVERSE      -> ExifTransform(rotationDegrees = 270, flipHorizontal = true)
+    else                                       -> ExifTransform()
+}
 
 /**
  * Loads advertisement bitmaps from local content:// URIs.
@@ -34,7 +63,7 @@ class LocalAdRenderer @Inject constructor(
             "IMAGE"    -> loadImage(ad.sourceUri)
             "PDF_PAGE" -> loadPdfPage(ad.sourceUri, ad.pageIndex)
             else       -> {
-                Log.w("LocalAdRenderer", "Unknown mediaType: ${ad.mediaType}")
+                Log.w(TAG, "Unknown mediaType: ${ad.mediaType}")
                 null
             }
         }
@@ -51,12 +80,46 @@ class LocalAdRenderer @Inject constructor(
 
     private fun loadImage(uriString: String): Bitmap? = try {
         val uri = Uri.parse(uriString)
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream)
+        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        if (bytes == null) {
+            null
+        } else {
+            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            bitmap?.let { correctExifOrientation(it, bytes) }
         }
     } catch (e: Exception) {
-        Log.e("LocalAdRenderer", "Failed to load image from $uriString", e)
+        Log.e(TAG, "Failed to load image from $uriString", e)
         null
+    }
+
+    /**
+     * Photos picked from a phone's gallery are usually stored as raw sensor pixel
+     * data plus an EXIF `Orientation` tag rather than physically rotated pixels.
+     * The GL overlay pipeline (`OpenGlOverlayAdapter`) uploads this bitmap's pixels
+     * to a texture as-is and applies no rotation of its own for ad quads, so without
+     * this correction, portrait/rotated ad photos render sideways or upside down
+     * during the live stream even though they look correct in the ad-picker preview
+     * (which uses Coil's `AsyncImage`, honoring EXIF automatically).
+     */
+    private fun correctExifOrientation(bitmap: Bitmap, bytes: ByteArray): Bitmap {
+        val orientation = try {
+            ExifInterface(ByteArrayInputStream(bytes))
+                .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to read EXIF orientation, leaving image as-is", e)
+            ExifInterface.ORIENTATION_NORMAL
+        }
+        val transform = exifTransformFor(orientation)
+        if (transform.isIdentity) return bitmap
+
+        val matrix = Matrix().apply {
+            if (transform.flipHorizontal) postScale(-1f, 1f)
+            if (transform.flipVertical) postScale(1f, -1f)
+            if (transform.rotationDegrees != 0) postRotate(transform.rotationDegrees.toFloat())
+        }
+        val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        if (rotated !== bitmap) bitmap.recycle()
+        return rotated
     }
 
     private fun loadPdfPage(uriString: String, pageIndex: Int): Bitmap? = try {
@@ -64,7 +127,7 @@ class LocalAdRenderer @Inject constructor(
         context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
             PdfRenderer(pfd).use { renderer ->
                 if (pageIndex >= renderer.pageCount) {
-                    Log.w("LocalAdRenderer", "pageIndex $pageIndex >= pageCount ${renderer.pageCount}")
+                    Log.w(TAG, "pageIndex $pageIndex >= pageCount ${renderer.pageCount}")
                     return null
                 }
                 renderer.openPage(pageIndex).use { page ->
@@ -79,7 +142,7 @@ class LocalAdRenderer @Inject constructor(
             }
         }
     } catch (e: Exception) {
-        Log.e("LocalAdRenderer", "Failed to render PDF page $pageIndex from $uriString", e)
+        Log.e(TAG, "Failed to render PDF page $pageIndex from $uriString", e)
         null
     }
 }

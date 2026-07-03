@@ -10,8 +10,10 @@ import com.example.salibandystreamingapp.domain.model.Team
 import com.example.salibandystreamingapp.domain.model.TeamId
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.GameDto
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.GoalEventDto
+import com.example.salibandystreamingapp.infrastructure.torneopal.dto.RosterPlayerDto
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.ScoreDto
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.TeamDto
+import com.example.salibandystreamingapp.infrastructure.torneopal.dto.TeamRosterDto
 
 object TorneopalMapper {
 
@@ -47,6 +49,17 @@ object TorneopalMapper {
         period = mapPeriod(dto.period, null),
         gameTimeSeconds = dto.gameTimeSeconds,
     )
+
+    /** Maps a single roster entry. Missing shirt number defaults to 0 rather than failing. */
+    fun mapRosterPlayer(dto: RosterPlayerDto): Player = Player(
+        number = dto.shirtNumber ?: 0,
+        name = listOfNotNull(dto.firstName, dto.lastName)
+            .joinToString(" ")
+            .trim()
+    )
+
+    /** Maps a `getTeam` roster response into the ordered list of players. */
+    fun mapRoster(dto: TeamRosterDto): List<Player> = dto.players.map(::mapRosterPlayer)
 
     private fun mapPeriod(periodNumber: Int, status: String?): Period = when {
         status == "finished" -> Period.Finished

@@ -157,6 +157,23 @@ fun StreamingScreen(
 
     LaunchedEffect(game) { viewModel.setGame(game) }
 
+    // ── Keep screen on while streaming is active ───────────────────────────
+    // Prevents the phone from going to standby / power-saving mode during a
+    // live session, which was cutting the RTMP connection and leaving the
+    // stream unable to reconnect.  The flag is cleared as soon as streaming
+    // stops so normal screen-timeout behaviour is restored automatically.
+    val isStreamingActive = uiState.streamStatus is StreamStatus.Connecting ||
+                            uiState.streamStatus is StreamStatus.Live
+    DisposableEffect(isStreamingActive) {
+        val window = (context as? android.app.Activity)?.window
+        if (isStreamingActive) {
+            window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
     LaunchedEffect(uiState.errorMessage) {
         uiState.errorMessage?.let {
             snackbarHostState.showSnackbar(it)

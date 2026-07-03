@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -56,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.example.salibandystreamingapp.domain.model.Game
 import com.example.salibandystreamingapp.domain.model.SavedTeam
+import com.example.salibandystreamingapp.domain.model.TeamId
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -74,6 +77,9 @@ fun GameSelectionScreen(
     val savedHomeRoster   by viewModel.savedHomeRosterCsv.collectAsState()
     val savedAwayRoster   by viewModel.savedAwayRosterCsv.collectAsState()
     val savedTeams        by viewModel.savedTeams.collectAsState()
+    val fetchedHomeRoster by viewModel.fetchedHomeRosterCsv.collectAsState()
+    val fetchedAwayRoster by viewModel.fetchedAwayRosterCsv.collectAsState()
+    val rosterFetchState  by viewModel.rosterFetchState.collectAsState()
 
     Scaffold(
         topBar = {
@@ -147,6 +153,19 @@ fun GameSelectionScreen(
                             }
                             var rosterExpanded by rememberSaveable { mutableStateOf(false) }
 
+                            // Which loaded game's team IDs are used for the Torneopal roster fetch.
+                            var selectedRosterGameId by rememberSaveable { mutableStateOf<String?>(null) }
+                            val selectedRosterGame = state.games.firstOrNull { it.id.value == selectedRosterGameId }
+                                ?: state.games.firstOrNull()
+
+                            // Apply fetched rosters into the (still editable) local CSV fields.
+                            LaunchedEffect(fetchedHomeRoster?.requestId) {
+                                fetchedHomeRoster?.let { homeRosterLocal = it.csv }
+                            }
+                            LaunchedEffect(fetchedAwayRoster?.requestId) {
+                                fetchedAwayRoster?.let { awayRosterLocal = it.csv }
+                            }
+
                             LazyColumn(
                                 modifier = Modifier.fillMaxSize(),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -155,13 +174,19 @@ fun GameSelectionScreen(
                                 // Collapsible roster card above game list
                                 item {
                                     RosterCard(
-                                        expanded        = rosterExpanded,
-                                        homeRosterLocal = homeRosterLocal,
-                                        awayRosterLocal = awayRosterLocal,
-                                        onToggle        = { rosterExpanded = !rosterExpanded },
-                                        onHomeChange    = { homeRosterLocal = it },
-                                        onAwayChange    = { awayRosterLocal = it },
-                                        onSave          = {
+                                        expanded            = rosterExpanded,
+                                        homeRosterLocal     = homeRosterLocal,
+                                        awayRosterLocal     = awayRosterLocal,
+                                        games               = state.games,
+                                        selectedGame        = selectedRosterGame,
+                                        fetchState          = rosterFetchState,
+                                        onToggle            = { rosterExpanded = !rosterExpanded },
+                                        onHomeChange        = { homeRosterLocal = it },
+                                        onAwayChange        = { awayRosterLocal = it },
+                                        onSelectGame        = { selectedRosterGameId = it.id.value },
+                                        onFetchHomeRoster   = { viewModel.fetchHomeRosterFromTorneopal(it) },
+                                        onFetchAwayRoster   = { viewModel.fetchAwayRosterFromTorneopal(it) },
+                                        onSave              = {
                                             viewModel.saveRosters(homeRosterLocal, awayRosterLocal)
                                         }
                                     )
@@ -441,11 +466,19 @@ private fun RosterCard(
     expanded: Boolean,
     homeRosterLocal: String,
     awayRosterLocal: String,
+    games: List<Game>,
+    selectedGame: Game?,
+    fetchState: RosterFetchState,
     onToggle: () -> Unit,
     onHomeChange: (String) -> Unit,
     onAwayChange: (String) -> Unit,
+    onSelectGame: (Game) -> Unit,
+    onFetchHomeRoster: (TeamId) -> Unit,
+    onFetchAwayRoster: (TeamId) -> Unit,
     onSave: () -> Unit,
 ) {
+    val isFetching = fetchState is RosterFetchState.Loading
+
     Card(
         modifier  = Modifier.fillMaxWidth(),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
@@ -473,30 +506,82 @@ private fun RosterCard(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        "Yksi pelaaja per rivi: numero,nimi  (esim. 7,Mäkinen)",
+                        "Yksi pelaaja per rivi: numero,nimi  (esim. 7,Mäkinen) — tai hae Torneopalista",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    OutlinedTextField(
-                        value           = homeRosterLocal,
-                        onValueChange   = onHomeChange,
-                        label           = { Text("Kotijoukkue CSV") },
-                        placeholder     = { Text("7,Mäkinen\n15,Virtanen") },
-                        modifier        = Modifier.fillMaxWidth(),
-                        minLines        = 3,
-                        maxLines        = 10,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text)
-                    )
-                    OutlinedTextField(
-                        value           = awayRosterLocal,
-                        onValueChange   = onAwayChange,
-                        label           = { Text("Vierasjoukkue CSV") },
-                        placeholder     = { Text("5,Nieminen\n8,Leinonen") },
-                        modifier        = Modifier.fillMaxWidth(),
-                        minLines        = 3,
-                        maxLines        = 10,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text)
-                    )
+
+                    if (games.isNotEmpty()) {
+                        Text(
+                            "Kokoonpanot haetaan tästä ottelusta:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        GameRefDropdown(
+                            games      = games,
+                            selected   = selectedGame,
+                            onSelected = onSelectGame
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment     = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value           = homeRosterLocal,
+                            onValueChange   = onHomeChange,
+                            label           = { Text("Kotijoukkue CSV") },
+                            placeholder     = { Text("7,Mäkinen\n15,Virtanen") },
+                            modifier        = Modifier.weight(1f),
+                            minLines        = 3,
+                            maxLines        = 10,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text)
+                        )
+                        OutlinedButton(
+                            onClick  = { selectedGame?.let { onFetchHomeRoster(it.homeTeam.id) } },
+                            enabled  = selectedGame != null && !isFetching
+                        ) {
+                            Text("Hae")
+                        }
+                    }
+                    Row(
+                        verticalAlignment     = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value           = awayRosterLocal,
+                            onValueChange   = onAwayChange,
+                            label           = { Text("Vierasjoukkue CSV") },
+                            placeholder     = { Text("5,Nieminen\n8,Leinonen") },
+                            modifier        = Modifier.weight(1f),
+                            minLines        = 3,
+                            maxLines        = 10,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text)
+                        )
+                        OutlinedButton(
+                            onClick  = { selectedGame?.let { onFetchAwayRoster(it.awayTeam.id) } },
+                            enabled  = selectedGame != null && !isFetching
+                        ) {
+                            Text("Hae")
+                        }
+                    }
+
+                    if (isFetching) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Haetaan kokoonpanoa Torneopalista…", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    if (fetchState is RosterFetchState.Error) {
+                        Text(
+                            "Virhe: ${fetchState.message}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+
                     Button(
                         onClick  = { onSave(); onToggle() },
                         modifier = Modifier.fillMaxWidth()
@@ -504,6 +589,41 @@ private fun RosterCard(
                         Text("Tallenna kokoonpanot")
                     }
                 }
+            }
+        }
+    }
+}
+
+/** Compact dropdown listing [games] as "Home vs Away" — used to pick which teams' rosters to fetch. */
+@Composable
+private fun GameRefDropdown(
+    games: List<Game>,
+    selected: Game?,
+    onSelected: (Game) -> Unit,
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+
+    Box {
+        OutlinedButton(
+            onClick  = { expanded = !expanded },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                selected?.let { "${it.homeTeam.name} vs ${it.awayTeam.name}" } ?: "Valitse ottelu",
+                modifier = Modifier.weight(1f)
+            )
+            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+        }
+
+        DropdownMenu(
+            expanded         = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            games.forEach { game ->
+                DropdownMenuItem(
+                    text    = { Text("${game.homeTeam.name} vs ${game.awayTeam.name}") },
+                    onClick = { onSelected(game); expanded = false }
+                )
             }
         }
     }
