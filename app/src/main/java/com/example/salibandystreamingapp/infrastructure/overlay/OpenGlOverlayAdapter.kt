@@ -415,8 +415,13 @@ class OpenGlOverlayAdapter @Inject constructor(
         scoreboardVbo = uploadVbo(
             overlayRect(w, h, left = (w - 720) / 2, bottom = h - 80 - 20, quadW = 720, quadH = 80)
         )
-        // Ad: full-screen
-        adVbo = uploadVbo(FULLSCREEN_QUAD)
+        // Ad: full-screen. NOTE: must use overlayRect()'s vertex/texcoord pairing,
+        // not FULLSCREEN_QUAD — FULLSCREEN_QUAD's pairing is only correct for the OES
+        // camera pass, which additionally compensates via uTexMatrix (see uRotMatrix
+        // comment above). The ad quad renders through the plain overlayProgram like
+        // scoreboard/goal-banner/replay, with no such compensation, so reusing
+        // FULLSCREEN_QUAD's convention here rendered every ad image upside down.
+        adVbo = uploadVbo(overlayRect(w, h, left = 0, bottom = 0, quadW = w, quadH = h))
 
         // Goal banner: 720 × 110 px, bottom-centre, 30 px above the bottom edge
         goalBannerVbo = uploadVbo(
@@ -518,7 +523,7 @@ class OpenGlOverlayAdapter @Inject constructor(
         }
         if (showAd && adUploaded) {
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, adTexId)
-            drawVbo(fullscreenVbo, ovPosLoc, ovTcLoc)
+            drawVbo(adVbo, ovPosLoc, ovTcLoc)
         }
         // Goal banner: bottom-centre, drawn last so it sits on top of everything
         if (showGoalBanner && goalBannerUploaded) {

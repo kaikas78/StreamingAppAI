@@ -96,6 +96,26 @@ fun OverlaySettingsScreen(
                 Spacer(Modifier.height(16.dp))
             }
 
+            // ── Instant replay toggle ──────────────────────────────────────
+            item {
+                Text("Instant Replay", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Auto-start replay when opening goal panel")
+                    Switch(
+                        checked = uiState.autoReplayOnGoalEnabled,
+                        onCheckedChange = { viewModel.setAutoReplayOnGoalEnabled(it) }
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(16.dp))
+            }
+
             // ── Advertisement toggle ──────────────────────────────────────
             item {
                 Text("Advertisements", style = MaterialTheme.typography.titleMedium)

@@ -39,6 +39,13 @@ interface ConfigurationPort {
     /** Duration of the instant replay in seconds (5–20). Default: 10. */
     suspend fun getReplayDurationSeconds(): Int
     suspend fun saveReplayDurationSeconds(seconds: Int)
+    /**
+     * Whether opening the goal-scorer panel automatically starts an instant
+     * replay, without the operator having to also tap the replay button.
+     * Changeable mid-game from Overlay Settings. Default: true.
+     */
+    suspend fun isAutoReplayOnGoalEnabled(): Boolean
+    suspend fun setAutoReplayOnGoalEnabled(enabled: Boolean)
 
     // ── Player rosters (CSV: "number,name" per line) ─────────────────────
     /** Raw CSV text for the home team roster. Default: empty string. */

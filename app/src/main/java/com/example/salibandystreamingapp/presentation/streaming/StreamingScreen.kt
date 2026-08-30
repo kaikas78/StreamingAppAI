@@ -268,6 +268,14 @@ fun StreamingScreen(
                 progress    = uiState.replayProgress,
                 onClick     = viewModel::triggerReplay,
             )
+            // ── Advertisement show/hide toggle (icon only, mirrors Replay) ──
+            if (uiState.availableAds.isNotEmpty()) {
+                AdToggleButton(
+                    adVisible = uiState.adVisible,
+                    adLoading = uiState.adLoading,
+                    onClick   = viewModel::toggleAdVisibility,
+                )
+            }
             IconButton(onClick = onNavigateToOverlaySettings) {
                 Icon(Icons.Default.Settings, contentDescription = "Overlay settings", tint = Color.White)
             }
@@ -324,7 +332,8 @@ fun StreamingScreen(
                 onCancel           = viewModel::cancelGoalSelection,
                 modifier           = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(start = 12.dp, bottom = 140.dp)
+                    .padding(start = 12.dp, end = 12.dp, bottom = 140.dp)
+                    .fillMaxWidth()
             )
         }
 
@@ -361,14 +370,13 @@ fun StreamingScreen(
                 color = Color.White.copy(alpha = 0.8f)
             )
 
-            // Advertisement activation row (only shown when ads are configured)
-            if (uiState.availableAds.isNotEmpty()) {
+            // Ad name cycle chip — only shown with multiple ads configured.
+            // The show/hide toggle itself now lives in the top bar as a small
+            // icon button (AdToggleButton), so it no longer crowds the video.
+            if (uiState.availableAds.size > 1) {
                 AdControlRow(
                     ads        = uiState.availableAds,
                     selectedAd = uiState.selectedAd,
-                    adVisible  = uiState.adVisible,
-                    adLoading  = uiState.adLoading,
-                    onToggle   = viewModel::toggleAdVisibility,
                     onSelectAd = viewModel::selectAd,
                 )
             }
@@ -478,76 +486,30 @@ private fun AdPreviewOverlay(
     }
 }
 
-// ── Ad control row in the bottom bar ─────────────────────────────────────────
+// ── Ad name cycle chip in the bottom bar ─────────────────────────────────────────
 //
-// Layout:
-//   • Single ad  →  [    Show Ad / Hide Ad    ]  (full width)
-//   • Multi ads  →  [  ← ad name →  ] [ Show / Hide ]  (50/50)
-//
-// The selected ad stays selected even when hidden, so one tap re-shows it.
+// Only rendered when multiple ads are configured — tapping cycles to the next
+// ad without changing visibility. The show/hide toggle itself lives in the
+// top bar as a small icon button (see [AdToggleButton]) so it no longer takes
+// over the video preview the way a full-width button did.
 
 @Composable
 private fun AdControlRow(
     ads: List<Advertisement>,
     selectedAd: Advertisement?,
-    adVisible: Boolean,
-    adLoading: Boolean,
-    onToggle: () -> Unit,
     onSelectAd: (Advertisement) -> Unit,
 ) {
-    val multipleAds = ads.size > 1
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
+    if (selectedAd == null) return
+    val nextAd = ads[(ads.indexOf(selectedAd) + 1) % ads.size]
+    OutlinedButton(
+        onClick = { onSelectAd(nextAd) },
+        modifier = Modifier.fillMaxWidth()
     ) {
-        // ── Ad selector chip (multi-ad only) ─────────────────────────────
-        // Tapping cycles to the next ad without changing visibility.
-        if (multipleAds && selectedAd != null) {
-            val nextAd = ads[(ads.indexOf(selectedAd) + 1) % ads.size]
-            OutlinedButton(
-                onClick = { onSelectAd(nextAd) },
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(
-                    text = selectedAd.name,
-                    color = Color.White,
-                    maxLines = 1,
-                )
-            }
-        }
-
-        // ── Show / Hide toggle button ─────────────────────────────────────
-        FilledTonalButton(
-            onClick = onToggle,
-            enabled = !adLoading,
-            modifier = if (multipleAds) Modifier.weight(1f) else Modifier.fillMaxWidth()
-        ) {
-            when {
-                adLoading -> {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        color = Color.White,
-                        strokeWidth = 2.dp
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Loading…", color = Color.White)
-                }
-                adVisible -> {
-                    Icon(
-                        Icons.Default.Close,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text("Hide Ad", color = Color.White)
-                }
-                else -> {
-                    Text("Show Ad", color = Color.White)
-                }
-            }
-        }
+        Text(
+            text = selectedAd.name,
+            color = Color.White,
+            maxLines = 1,
+        )
     }
 }
 
@@ -567,7 +529,8 @@ private fun GoalTrackerChip(
     homeRoster: List<Player>,
     awayRoster: List<Player>,
     onToggleExpanded: () -> Unit,
-    onSelectScorer: (Player) -> Unit,
+    /** Called with the tapped player and whether they're on the home team. */
+    onSelectScorer: (Player, Boolean) -> Unit,
     onSelectPasser: (Player) -> Unit,
     onNoPasser: () -> Unit,
     /** Operator knows the home team scored but not which player. */
@@ -592,120 +555,128 @@ private fun GoalTrackerChip(
     }
 
     // ── Expanded ────────────────────────────────────────────────────────
-    Column(
+    // BoxWithConstraints so the grid can size its column count to the actual
+    // available width — streams are usually shot in landscape, where a fixed
+    // 4-per-row grid left most of the width empty and forced a lot of
+    // scrolling to reach every player.
+    BoxWithConstraints(
         modifier = modifier
             .background(bgColor, RoundedCornerShape(10.dp))
             .padding(10.dp)
-            .heightIn(max = 380.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .heightIn(max = 380.dp)
     ) {
-        // Header — fixed, always visible
-        val headerText = when (selectionStep) {
-            GoalSelectionStep.SELECTING_SCORER -> "⚽  Valitse maalin tekijä"
-            GoalSelectionStep.SELECTING_PASSER ->
-                "🎯  Syöttäjä — tekijä: #${pendingScorer?.number} ${pendingScorer?.name}"
-            GoalSelectionStep.IDLE             -> "⚽  Maali"
-        }
-        Text(headerText, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        val slotWidth = 66.dp // 62dp button + 4dp spacing
+        val columnsPerRow = (maxWidth / slotWidth).toInt().coerceIn(4, 10)
 
-        // ── Scrollable player grid ────────────────────────────────────────
-        // During SELECTING_SCORER: show both teams.
-        // During SELECTING_PASSER: show only the scoring team (same-team constraint).
-        val visibleTeams: List<Pair<String, List<Player>>> = when (selectionStep) {
-            GoalSelectionStep.SELECTING_PASSER -> buildList {
-                when (pendingGoalIsHome) {
-                    true  -> if (homeRoster.isNotEmpty()) add("Koti" to homeRoster)
-                    false -> if (awayRoster.isNotEmpty()) add("Vieras" to awayRoster)
-                    null  -> Unit
-                }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Header — fixed, always visible
+            val headerText = when (selectionStep) {
+                GoalSelectionStep.SELECTING_SCORER -> "⚽  Valitse maalin tekijä"
+                GoalSelectionStep.SELECTING_PASSER ->
+                    "🎯  Syöttäjä — tekijä: #${pendingScorer?.number} ${pendingScorer?.name}"
+                GoalSelectionStep.IDLE             -> "⚽  Maali"
             }
-            else -> buildList {
-                if (homeRoster.isNotEmpty()) add("Koti" to homeRoster)
-                if (awayRoster.isNotEmpty()) add("Vieras" to awayRoster)
-            }
-        }
+            Text(headerText, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
 
-        Column(
-            modifier = Modifier
-                .weight(1f, fill = false)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            for ((teamLabel, roster) in visibleTeams) {
-                val isHomeTeam = teamLabel == "Koti"
-                Text(
-                    teamLabel,
-                    color      = textColor.copy(alpha = 0.55f),
-                    fontSize   = 10.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                // Known players in a 4-per-row grid; unknown "?" button appended at the end
-                val playerButtonPadding = androidx.compose.foundation.layout.PaddingValues(
-                    horizontal = 4.dp, vertical = 4.dp
-                )
-                val unknownAction: () -> Unit = {
-                    when (selectionStep) {
-                        GoalSelectionStep.SELECTING_SCORER ->
-                            if (isHomeTeam) onUnknownHomeGoal() else onUnknownAwayGoal()
-                        GoalSelectionStep.SELECTING_PASSER -> onNoPasser()
-                        else -> Unit
+            // ── Scrollable player grid ────────────────────────────────────────
+            // During SELECTING_SCORER: show both teams.
+            // During SELECTING_PASSER: show only the scoring team (same-team constraint).
+            val visibleTeams: List<Pair<String, List<Player>>> = when (selectionStep) {
+                GoalSelectionStep.SELECTING_PASSER -> buildList {
+                    when (pendingGoalIsHome) {
+                        true  -> if (homeRoster.isNotEmpty()) add("Koti" to homeRoster)
+                        false -> if (awayRoster.isNotEmpty()) add("Vieras" to awayRoster)
+                        null  -> Unit
                     }
                 }
-                // Combine players with a sentinel null to represent the unknown slot
-                val slots: List<Player?> = roster + listOf(null)
-                slots.chunked(4).forEach { rowSlots ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        for (slot in rowSlots) {
-                            if (slot == null) {
-                                // ── Unknown player slot ───────────────────
-                                OutlinedButton(
-                                    onClick        = unknownAction,
-                                    modifier       = Modifier.width(62.dp),
-                                    contentPadding = playerButtonPadding,
-                                ) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Text(
-                                            "?",
-                                            fontSize   = 13.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color      = textColor.copy(alpha = 0.75f),
-                                            maxLines   = 1
-                                        )
-                                        Text(
-                                            "Tuntem.",
-                                            fontSize = 8.sp,
-                                            color    = textColor.copy(alpha = 0.75f),
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            } else {
-                                val isScorerSelected = selectionStep == GoalSelectionStep.SELECTING_PASSER &&
-                                    slot.number == pendingScorer?.number
-                                FilledTonalButton(
-                                    onClick  = {
-                                        when (selectionStep) {
-                                            GoalSelectionStep.SELECTING_SCORER -> onSelectScorer(slot)
-                                            GoalSelectionStep.SELECTING_PASSER -> if (!isScorerSelected) onSelectPasser(slot)
-                                            else                               -> Unit
+                else -> buildList {
+                    if (homeRoster.isNotEmpty()) add("Koti" to homeRoster)
+                    if (awayRoster.isNotEmpty()) add("Vieras" to awayRoster)
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                for ((teamLabel, roster) in visibleTeams) {
+                    val isHomeTeam = teamLabel == "Koti"
+                    Text(
+                        teamLabel,
+                        color      = textColor.copy(alpha = 0.55f),
+                        fontSize   = 10.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    // Known players in a grid sized to columnsPerRow; unknown "?" button appended at the end
+                    val playerButtonPadding = androidx.compose.foundation.layout.PaddingValues(
+                        horizontal = 4.dp, vertical = 4.dp
+                    )
+                    val unknownAction: () -> Unit = {
+                        when (selectionStep) {
+                            GoalSelectionStep.SELECTING_SCORER ->
+                                if (isHomeTeam) onUnknownHomeGoal() else onUnknownAwayGoal()
+                            GoalSelectionStep.SELECTING_PASSER -> onNoPasser()
+                            else -> Unit
+                        }
+                    }
+                    // Combine players with a sentinel null to represent the unknown slot
+                    val slots: List<Player?> = roster + listOf(null)
+                    slots.chunked(columnsPerRow).forEach { rowSlots ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for (slot in rowSlots) {
+                                if (slot == null) {
+                                    // ── Unknown player slot ───────────────────
+                                    OutlinedButton(
+                                        onClick        = unknownAction,
+                                        modifier       = Modifier.width(62.dp),
+                                        contentPadding = playerButtonPadding,
+                                    ) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text(
+                                                "?",
+                                                fontSize   = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color      = textColor.copy(alpha = 0.75f),
+                                                maxLines   = 1
+                                            )
+                                            Text(
+                                                "Tuntem.",
+                                                fontSize = 8.sp,
+                                                color    = textColor.copy(alpha = 0.75f),
+                                                maxLines = 1
+                                            )
                                         }
-                                    },
-                                    enabled        = !isScorerSelected,
-                                    modifier       = Modifier.width(62.dp),
-                                    contentPadding = playerButtonPadding,
-                                ) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Text(
-                                            "#${slot.number}",
-                                            fontSize   = 13.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines   = 1
-                                        )
-                                        Text(
-                                            slot.name.split(" ").last(),
-                                            fontSize = 8.sp,
-                                            maxLines = 1
-                                        )
+                                    }
+                                } else {
+                                    val isScorerSelected = selectionStep == GoalSelectionStep.SELECTING_PASSER &&
+                                        slot.number == pendingScorer?.number
+                                    FilledTonalButton(
+                                        onClick  = {
+                                            when (selectionStep) {
+                                                GoalSelectionStep.SELECTING_SCORER -> onSelectScorer(slot, isHomeTeam)
+                                                GoalSelectionStep.SELECTING_PASSER -> if (!isScorerSelected) onSelectPasser(slot)
+                                                else                               -> Unit
+                                            }
+                                        },
+                                        enabled        = !isScorerSelected,
+                                        modifier       = Modifier.width(62.dp),
+                                        contentPadding = playerButtonPadding,
+                                    ) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text(
+                                                "#${slot.number}",
+                                                fontSize   = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines   = 1
+                                            )
+                                            Text(
+                                                slot.name.split(" ").last(),
+                                                fontSize = 8.sp,
+                                                maxLines = 1
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -713,14 +684,14 @@ private fun GoalTrackerChip(
                     }
                 }
             }
-        }
 
-        // ── Cancel — fixed at the bottom, always reachable ────────────────
-        OutlinedButton(
-            onClick  = onCancel,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("Peruuta", color = textColor.copy(alpha = 0.7f), fontSize = 11.sp)
+            // ── Cancel — fixed at the bottom, always reachable ────────────────
+            OutlinedButton(
+                onClick  = onCancel,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Peruuta", color = textColor.copy(alpha = 0.7f), fontSize = 11.sp)
+            }
         }
     }
 }
@@ -1362,6 +1333,52 @@ private fun ReplayButton(
                 },
                 modifier = Modifier.size(24.dp)
             )
+        }
+    }
+}
+
+/**
+ * Advertisement show/hide toggle, styled to match [ReplayButton] — a small
+ * icon button in the top bar instead of the old full-width bottom-bar button
+ * that covered too much of the video preview.
+ */
+@Composable
+private fun AdToggleButton(
+    adVisible: Boolean,
+    adLoading: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier.size(48.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        if (adLoading) {
+            CircularProgressIndicator(
+                modifier    = Modifier.size(40.dp),
+                color       = Color(0xFF2196F3),
+                strokeWidth = 3.dp,
+            )
+        }
+        IconButton(
+            onClick  = onClick,
+            enabled  = !adLoading,
+            modifier = Modifier.size(40.dp)
+        ) {
+            if (adVisible) {
+                Icon(
+                    imageVector        = Icons.Default.Close,
+                    contentDescription = "Hide advertisement",
+                    tint               = Color(0xFFFF9800),
+                    modifier           = Modifier.size(24.dp)
+                )
+            } else {
+                Text(
+                    text  = "Ad",
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
         }
     }
 }

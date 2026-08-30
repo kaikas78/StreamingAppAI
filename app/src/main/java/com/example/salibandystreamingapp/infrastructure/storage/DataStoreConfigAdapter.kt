@@ -43,6 +43,7 @@ class DataStoreConfigAdapter @Inject constructor(
         val CLOCK_VISIBLE             = booleanPreferencesKey("clock_visible")
         // Replay
         val REPLAY_DURATION_SECONDS   = intPreferencesKey("replay_duration_seconds")
+        val AUTO_REPLAY_ON_GOAL       = booleanPreferencesKey("auto_replay_on_goal")
         // YouTube OAuth2
         val YOUTUBE_OAUTH_CLIENT_ID   = stringPreferencesKey("youtube_oauth_client_id")
         val YOUTUBE_ACCESS_TOKEN      = stringPreferencesKey("youtube_access_token")
@@ -181,6 +182,13 @@ class DataStoreConfigAdapter @Inject constructor(
 
     override suspend fun saveReplayDurationSeconds(seconds: Int) {
         dataStore.edit { prefs -> prefs[Keys.REPLAY_DURATION_SECONDS] = seconds.coerceIn(5, 20) }
+    }
+
+    override suspend fun isAutoReplayOnGoalEnabled(): Boolean =
+        dataStore.data.first()[Keys.AUTO_REPLAY_ON_GOAL] ?: true
+
+    override suspend fun setAutoReplayOnGoalEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[Keys.AUTO_REPLAY_ON_GOAL] = enabled }
     }
 
     // ── Player rosters ───────────────────────────────────────────────────

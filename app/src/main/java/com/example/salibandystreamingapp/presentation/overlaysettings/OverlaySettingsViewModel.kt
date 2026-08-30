@@ -31,9 +31,16 @@ class OverlaySettingsViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
             val config = configurationPort.getDefaultOverlayConfig()
+            val autoReplayOnGoal = configurationPort.isAutoReplayOnGoalEnabled()
             manageAdvertisementsUseCase.getAll()
-                .onSuccess { ads -> _uiState.update { it.copy(config = config, advertisements = ads, isLoading = false) } }
-                .onFailure { _uiState.update { it.copy(config = config, isLoading = false) } }
+                .onSuccess { ads ->
+                    _uiState.update {
+                        it.copy(config = config, advertisements = ads, autoReplayOnGoalEnabled = autoReplayOnGoal, isLoading = false)
+                    }
+                }
+                .onFailure {
+                    _uiState.update { it.copy(config = config, autoReplayOnGoalEnabled = autoReplayOnGoal, isLoading = false) }
+                }
         }
     }
 
@@ -41,6 +48,18 @@ class OverlaySettingsViewModel @Inject constructor(
         viewModelScope.launch {
             configureOverlayUseCase.execute("current", config)
                 .onSuccess { _uiState.update { it.copy(config = config) } }
+        }
+    }
+
+    /**
+     * Turns auto-replay-on-goal-panel-open on/off. Persisted immediately so it
+     * can be changed mid-game — [StreamingViewModel] re-reads this setting
+     * fresh each time the goal panel is opened rather than caching it.
+     */
+    fun setAutoReplayOnGoalEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            configurationPort.setAutoReplayOnGoalEnabled(enabled)
+            _uiState.update { it.copy(autoReplayOnGoalEnabled = enabled) }
         }
     }
 

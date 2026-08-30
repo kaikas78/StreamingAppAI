@@ -650,6 +650,16 @@ class StreamingViewModel @Inject constructor(
                 clockWasRunningBeforeGoal = wasRunning,
             )
         }
+        // Auto-start an instant replay the moment the goal panel opens, if the
+        // operator has enabled it in Overlay Settings. Re-read the setting
+        // fresh on every open (instead of caching it in uiState) so a change
+        // made mid-game — Overlay Settings is reachable while streaming —
+        // takes effect immediately, without needing a restart.
+        viewModelScope.launch {
+            if (configurationPort.isAutoReplayOnGoalEnabled()) {
+                triggerReplay()
+            }
+        }
     }
 
     /**
@@ -672,12 +682,16 @@ class StreamingViewModel @Inject constructor(
     /**
      * Step 1: operator selects a known scorer.
      *
-     * The scoring team is derived from whether [player] appears in [homeRoster]
-     * or [awayRoster].  The passer step will only offer players from the same
-     * team so the both-same-team constraint is enforced automatically.
+     * [isHome] is passed explicitly by the caller — which team's list the tap
+     * came from — rather than derived by matching [player]'s shirt number
+     * against [homeRoster]. Shirt numbers are only unique *within* a team, so
+     * two players on opposite teams can share a number; deriving the team
+     * from the number alone would misattribute the goal (and, downstream,
+     * offer the wrong team's roster as passers) whenever that happens. The
+     * passer step then only offers players from [isHome]'s roster, so the
+     * both-same-team constraint is still enforced.
      */
-    fun selectGoalScorer(player: Player) {
-        val isHome = _uiState.value.homeRoster.any { it.number == player.number }
+    fun selectGoalScorer(player: Player, isHome: Boolean) {
         _uiState.update {
             it.copy(
                 pendingGoalScorer = player,
