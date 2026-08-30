@@ -121,6 +121,16 @@ fun StreamingScreen(
     val uiState by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     var showStopDialog by remember { mutableStateOf(false) }
+    // A dropped/failing YouTube connection surfaces as a snackbar too (below),
+    // but a snackbar auto-dismisses after a few seconds and is easy to miss
+    // while attention is on the game, not the phone. This is the same
+    // information as a modal AlertDialog instead, so a connection problem
+    // can't go unnoticed. Re-alerts once per distinct outage (reset when the
+    // stream reaches Live again) rather than on every automatic retry
+    // attempt in between, so a prolonged reconnect loop doesn't spam dialogs.
+    var showConnectionAlert            by remember { mutableStateOf(false) }
+    var connectionAlertMessage         by remember { mutableStateOf("") }
+    var connectionAlertShownForOutage  by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
     // ── Runtime permission handling ────────────────────────────────────────
@@ -184,6 +194,25 @@ fun StreamingScreen(
         uiState.errorMessage?.let {
             snackbarHostState.showSnackbar(it)
             viewModel.clearError()
+        }
+    }
+
+    LaunchedEffect(uiState.streamStatus) {
+        when (val status = uiState.streamStatus) {
+            is StreamStatus.Live -> {
+                // Back up — whatever was wrong is resolved. Next Error is a
+                // fresh, distinct outage and should alert again.
+                connectionAlertShownForOutage = false
+                showConnectionAlert = false
+            }
+            is StreamStatus.Error -> {
+                if (!connectionAlertShownForOutage) {
+                    connectionAlertShownForOutage = true
+                    connectionAlertMessage = status.message
+                    showConnectionAlert = true
+                }
+            }
+            else -> Unit
         }
     }
 
@@ -307,8 +336,9 @@ fun StreamingScreen(
             SavedReplaysPanel(
                 replays  = uiState.savedReplays,
                 isLive   = uiState.streamStatus is StreamStatus.Live,
-                onPlay   = viewModel::playSavedReplay,
-                onClose  = viewModel::toggleSavedReplaysPanel,
+                onPlay    = viewModel::playSavedReplay,
+                onPlayAll = viewModel::playAllSavedReplays,
+                onClose   = viewModel::toggleSavedReplaysPanel,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = 56.dp, end = 12.dp)
@@ -395,20 +425,22 @@ fun StreamingScreen(
             )
         }
 
-        // ── Layer 6: bottom stream controls (phone screen only) ──────────────
-        // Hidden entirely while the operator is choosing a goal scorer: there's
-        // nothing to Go Live/Stop for mid-selection anyway, and hiding it frees
-        // up the vertical space the scorer panel needs to show both rosters
-        // without scrolling (landscape streaming is short on height, not width).
+        // ── Layer 6: stream controls — a small pill in the bottom-left corner ──
+        // (not a full-width bar) so it doesn't shadow the whole bottom of the
+        // video preview. Hidden entirely while the operator is choosing a goal
+        // scorer: there's nothing to Go Live/Stop for mid-selection anyway, and
+        // hiding it frees up the vertical space the scorer panel needs to show
+        // both rosters without scrolling (landscape streaming is short on
+        // height, not width).
         if (!uiState.goalTrackerExpanded) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.BottomCenter)
-                .background(Color(0xAA000000))
+                .align(Alignment.BottomStart)
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .padding(start = 12.dp, bottom = 12.dp)
+                .background(Color(0xAA000000), RoundedCornerShape(10.dp))
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.Start,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             // Status text
@@ -476,6 +508,29 @@ fun StreamingScreen(
                 },
                 dismissButton   = {
                     TextButton(onClick = { showStopDialog = false }) { Text("Peruuta") }
+                }
+            )
+        }
+
+        // ── YouTube connection problem alert ─────────────────────────────────
+        // Modal and requires a tap to dismiss — unlike the snackbar above, this
+        // can't be missed while looking at the game instead of the phone.
+        if (showConnectionAlert) {
+            AlertDialog(
+                onDismissRequest = { showConnectionAlert = false },
+                title = { Text("YouTube connection problem") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(connectionAlertMessage)
+                        Text(
+                            "The app will keep trying to reconnect automatically.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = { showConnectionAlert = false }) { Text("OK") }
                 }
             )
         }
@@ -647,7 +702,6 @@ private fun AdControlRow(
     val nextAd = ads[(ads.indexOf(selectedAd) + 1) % ads.size]
     OutlinedButton(
         onClick = { onSelectAd(nextAd) },
-        modifier = Modifier.fillMaxWidth()
     ) {
         Text(
             text = selectedAd.name,
@@ -668,6 +722,7 @@ private fun SavedReplaysPanel(
     replays: List<SavedReplay>,
     isLive: Boolean,
     onPlay: (SavedReplay) -> Unit,
+    onPlayAll: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -699,6 +754,18 @@ private fun SavedReplaysPanel(
                 color = textColor.copy(alpha = 0.6f),
                 fontSize = 11.sp,
             )
+        }
+
+        if (replays.size > 1) {
+            FilledTonalButton(
+                onClick  = onPlayAll,
+                enabled  = isLive,
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 6.dp),
+            ) {
+                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                Text(" Play all (oldest first)", fontSize = 12.sp)
+            }
         }
 
         Column(

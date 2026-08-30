@@ -891,6 +891,39 @@ class StreamingViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Plays every saved replay into the live stream back-to-back, starting
+     * with the oldest — e.g. to fill an intermission with the game's
+     * highlights in order rather than picking clips one at a time. Runs the
+     * same per-clip gating/handoff sequence as [playSavedReplay], just
+     * chained: each clip (including its brief post-replay badge-visible
+     * delay) fully finishes before the next one starts.
+     *
+     * Stops early if the stream drops mid-sequence rather than piling up
+     * clips to send once it reconnects, and skips (rather than aborts the
+     * whole run for) any individual clip that fails to load.
+     */
+    fun playAllSavedReplays() {
+        if (isReplayingFlag) return
+        if (_uiState.value.streamStatus !is StreamStatus.Live) return
+
+        val queue = _uiState.value.savedReplays.sortedBy { it.createdAtMs }
+        if (queue.isEmpty()) return
+
+        replayJob?.cancel()
+        replayJob = viewModelScope.launch {
+            for (replay in queue) {
+                if (_uiState.value.streamStatus !is StreamStatus.Live) break
+                val videoPackets = replayStoragePort.loadReplayPackets(replay).getOrNull()
+                if (videoPackets.isNullOrEmpty()) {
+                    _uiState.update { it.copy(errorMessage = "Skipped \"${replay.label}\" — could not load it.") }
+                    continue
+                }
+                playPacketsLiveInternal(videoPackets, capUs = Long.MAX_VALUE)
+            }
+        }
+    }
+
     /** Cancels any in-flight replay and starts [playPacketsLiveInternal] for [videoPackets]. */
     private fun playPacketsLive(videoPackets: List<EncodedPacket>, capUs: Long) {
         replayJob?.cancel()
@@ -1361,6 +1394,29 @@ class StreamingViewModel @Inject constructor(
             // IDR it produces will be the first video packet on the new connection.
             streamPublisherPort.armKeyFrameGate()
             streamPublisherPort.connect(target)
+
+            // Same timeout watchdog startStream() arms for the very first connect
+            // (see CONNECTION_TIMEOUT_MS there) — a reconnect attempt needs one just
+            // as much. Without it, an attempt whose underlying RTMP client hangs or
+            // never calls back leaves streamStatus stuck on Connecting forever: no
+            // Error/Stopped event ever arrives on streamPublisherPort.connectionStatus,
+            // so observeConnectionStatus() never calls scheduleReconnect() again — the
+            // whole retry loop silently dies on one stuck attempt while YouTube's own
+            // ingest-side timeout still ends the broadcast a short while later. This is
+            // exactly what was reported: "Connecting to YouTube..." stays on screen and
+            // the stream never actually comes back. Forcing a disconnect + Error here
+            // after CONNECTION_TIMEOUT_MS keeps the retry loop alive instead.
+            connectionTimeoutJob?.cancel()
+            connectionTimeoutJob = launch {
+                delay(CONNECTION_TIMEOUT_MS)
+                if (_uiState.value.streamStatus is StreamStatus.Connecting) {
+                    streamPublisherPort.disconnect()
+                    val msg = "Reconnect attempt timed out — retrying."
+                    _uiState.update {
+                        it.copy(streamStatus = StreamStatus.Error(msg, 0), errorMessage = msg)
+                    }
+                }
+            }
         }
     }
 }

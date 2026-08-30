@@ -180,9 +180,17 @@ class RtmpStreamAdapter @Inject constructor(
         cachedSps = sps
         cachedPps = pps
         if (connected) {
-            rtmpClient.setVideoInfo(ByteBuffer.wrap(sps), ByteBuffer.wrap(pps), null)
-            waitingForKeyFrame   = true   // re-arm: next video packet must be a key frame
-            keyFrameGateArmedAtMs = System.currentTimeMillis()
+            try {
+                rtmpClient.setVideoInfo(ByteBuffer.wrap(sps), ByteBuffer.wrap(pps), null)
+                waitingForKeyFrame   = true   // re-arm: next video packet must be a key frame
+                keyFrameGateArmedAtMs = System.currentTimeMillis()
+            } catch (e: Exception) {
+                // Same reasoning as publish()'s catch — this runs inside a Flow
+                // collector in StreamingViewModel that would otherwise die for good.
+                Log.w(TAG, "setVideoInfo() failed (${e.message}) — treating the connection as dropped", e)
+                connected = false
+                _connectionStatus.value = StreamStatus.Error(e.message ?: "setVideoInfo failed", retryCount)
+            }
         }
         // If not yet connected, the values will be sent inside onConnectionSuccess.
     }
@@ -196,7 +204,13 @@ class RtmpStreamAdapter @Inject constructor(
         cachedSampleRate = sampleRate
         cachedIsStereo   = isStereo
         if (connected) {
-            rtmpClient.setAudioInfo(sampleRate, isStereo)
+            try {
+                rtmpClient.setAudioInfo(sampleRate, isStereo)
+            } catch (e: Exception) {
+                Log.w(TAG, "setAudioInfo() failed (${e.message}) — treating the connection as dropped", e)
+                connected = false
+                _connectionStatus.value = StreamStatus.Error(e.message ?: "setAudioInfo failed", retryCount)
+            }
         }
     }
 
@@ -242,10 +256,19 @@ class RtmpStreamAdapter @Inject constructor(
         publishBufferInfo.presentationTimeUs = packet.timestampUs
         publishBufferInfo.flags              = if (packet.isKeyFrame) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
 
-        if (packet.isVideo) {
-            rtmpClient.sendVideo(buffer, publishBufferInfo)
-        } else {
-            rtmpClient.sendAudio(buffer, publishBufferInfo)
+        try {
+            if (packet.isVideo) {
+                rtmpClient.sendVideo(buffer, publishBufferInfo)
+            } else {
+                rtmpClient.sendAudio(buffer, publishBufferInfo)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "publish() failed (${e.message}) — treating the connection as dropped " +
+                "so the reconnect loop starts immediately, without waiting on a callback that " +
+                "may be delayed or may never arrive for this kind of failure", e)
+            connected          = false
+            waitingForKeyFrame = false
+            _connectionStatus.value = StreamStatus.Error(e.message ?: "Publish failed", retryCount)
         }
     }
 }
