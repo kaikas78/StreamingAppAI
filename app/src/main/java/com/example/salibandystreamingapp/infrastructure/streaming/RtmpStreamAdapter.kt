@@ -143,6 +143,26 @@ class RtmpStreamAdapter @Inject constructor(
 
     override suspend fun connect(target: RtmpTarget): Result<Unit> {
         return try {
+            // Reset the underlying RTMP client before every connect attempt —
+            // first connect or reconnect alike. This is what actually
+            // distinguishes a manual Stop-then-Start (which was confirmed
+            // working: reconnecting fine) from the automatic reconnect loop
+            // (which was confirmed failing): stopStream() calls this adapter's
+            // own disconnect() before the next connect(), while scheduleReconnect()
+            // in StreamingViewModel was calling connect() again directly on the
+            // SAME RtmpClient instance after a failure/drop, with no reset in
+            // between. Calling rtmpClient.disconnect() here — Pedro's own
+            // low-level client reset, not this adapter's disconnect() — gives
+            // every connect() the same clean starting point the working manual
+            // path already had, without that function's side effects: it also
+            // clears cachedSps/cachedPps/cachedSampleRate/cachedIsStereo, which
+            // auto-reconnect must NOT lose (the encoder keeps running through a
+            // reconnect and won't emit a fresh format-change event to repopulate
+            // them — see the comment on this adapter's disconnect()). Wrapped in
+            // its own try/catch: the client may legitimately already be
+            // disconnected (e.g. after the failure that triggered this attempt),
+            // and that must not prevent the connect() that follows.
+            try { rtmpClient.disconnect() } catch (_: Exception) { }
             rtmpClient.connect("${target.url}/${target.streamKey}")
             Result.success(Unit)
         } catch (e: Exception) {
