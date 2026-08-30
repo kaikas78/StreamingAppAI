@@ -155,7 +155,10 @@ class MediaMuxerReplayStorage @Inject constructor(
         runCatching {
             File(replay.filePath).delete()
             ensureIndexLoaded()
+            // removeAll() returns Boolean — discard it so runCatching infers
+            // Result<Unit>, matching this function's declared return type.
             index.removeAll { it.id == replay.id }
+            Unit
         }
     }
 
