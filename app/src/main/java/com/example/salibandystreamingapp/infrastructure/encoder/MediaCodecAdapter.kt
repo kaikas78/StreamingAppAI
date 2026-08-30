@@ -2,6 +2,7 @@ package com.example.salibandystreamingapp.infrastructure.encoder
 
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.util.Log
 import android.media.MediaFormat
 import android.view.Surface
 import com.example.salibandystreamingapp.domain.model.EncoderConfig
@@ -12,6 +13,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import javax.inject.Inject
+
+private const val TAG = "MediaCodecAdapter"
 
 class MediaCodecAdapter @Inject constructor() : VideoEncoderPort {
 
@@ -149,7 +152,16 @@ class MediaCodecAdapter @Inject constructor() : VideoEncoderPort {
                 putInt(android.media.MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
             }
             codec.setParameters(params)
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            // Previously swallowed silently. This request backs the post-replay
+            // live handoff (RtmpStreamAdapter re-arms a gate expecting the IDR
+            // this triggers) — if it throws, that gate would have no way to
+            // clear itself until KEY_FRAME_WAIT_TIMEOUT_MS's fallback there
+            // kicks in. Logging it at least makes a repeat of that failure
+            // mode diagnosable instead of a silent, unexplained video stall.
+            Log.w(TAG, "requestKeyFrame() failed — post-replay handoff will rely on " +
+                "RtmpStreamAdapter's key-frame gate timeout instead of a fresh IDR", e)
+        }
     }
 
     /** The Surface the camera (or GL compositor) should draw into to feed the encoder. */

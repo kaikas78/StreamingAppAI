@@ -2,6 +2,7 @@ package com.example.salibandystreamingapp.infrastructure.streaming
 
 import android.content.Context
 import android.media.MediaCodec
+import android.util.Log
 import com.example.salibandystreamingapp.domain.model.EncodedPacket
 import com.example.salibandystreamingapp.domain.model.RtmpTarget
 import com.example.salibandystreamingapp.domain.model.StreamStatus
@@ -14,6 +15,28 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.nio.ByteBuffer
 import javax.inject.Inject
+
+private const val TAG = "RtmpStreamAdapter"
+
+/**
+ * Upper bound on how long [RtmpStreamAdapter] will drop delta frames while
+ * waiting for the IDR requested after a replay handoff (see [RtmpStreamAdapter.armKeyFrameGate]).
+ * [com.example.salibandystreamingapp.presentation.streaming.StreamingViewModel]
+ * asks the encoder for a fresh key frame via requestKeyFrame() and expects it
+ * within a couple of frames — but that request can silently fail (the
+ * MediaCodec call is wrapped in a swallowed try/catch) or be ignored/delayed
+ * by a hardware encoder that doesn't honor PARAMETER_KEY_REQUEST_SYNC_FRAME
+ * promptly in surface-input mode, which some OEM encoders are known to do.
+ * Without a timeout, that leaves [waitingForKeyFrame] stuck true forever —
+ * every subsequent video packet gets silently dropped, so no more video ever
+ * reaches YouTube even though the RTMP socket stays connected and the app UI
+ * still reports the stream as Live, until YouTube's ingest eventually times
+ * out the (video-less) broadcast. 1.5 s is comfortably inside the 2 s
+ * KEY_FRAME_INTERVAL, so this timeout — a single visible glitch, one delta
+ * frame let through without its preceding key frame — always resolves the
+ * gate before the "wait for a natural key frame" fallback even matters.
+ */
+private const val KEY_FRAME_WAIT_TIMEOUT_MS = 1_500L
 
 class RtmpStreamAdapter @Inject constructor(
     @ApplicationContext private val context: Context
@@ -32,6 +55,8 @@ class RtmpStreamAdapter @Inject constructor(
      * delta frame first causes the stream to appear dead in the channel.
      */
     @Volatile private var waitingForKeyFrame = false
+    /** Wall-clock time [waitingForKeyFrame] was last set true — see [KEY_FRAME_WAIT_TIMEOUT_MS]. */
+    @Volatile private var keyFrameGateArmedAtMs = 0L
 
     /**
      * Cached SPS and PPS from the encoder's output-format-changed event.
@@ -57,7 +82,8 @@ class RtmpStreamAdapter @Inject constructor(
 
         override fun onConnectionSuccess() {
             connected = true
-            waitingForKeyFrame = true   // require an IDR before sending video
+            waitingForKeyFrame   = true   // require an IDR before sending video
+            keyFrameGateArmedAtMs = System.currentTimeMillis()
             retryCount = 0
             // Re-send the AVC decoder-configuration record now that the RTMP
             // publish stream is open. This must happen after onConnectionSuccess,
@@ -155,7 +181,8 @@ class RtmpStreamAdapter @Inject constructor(
         cachedPps = pps
         if (connected) {
             rtmpClient.setVideoInfo(ByteBuffer.wrap(sps), ByteBuffer.wrap(pps), null)
-            waitingForKeyFrame = true   // re-arm: next video packet must be a key frame
+            waitingForKeyFrame   = true   // re-arm: next video packet must be a key frame
+            keyFrameGateArmedAtMs = System.currentTimeMillis()
         }
         // If not yet connected, the values will be sent inside onConnectionSuccess.
     }
@@ -179,16 +206,30 @@ class RtmpStreamAdapter @Inject constructor(
      * decodeable frame first — without waiting for the next natural key-frame.
      */
     override fun armKeyFrameGate() {
-        if (connected) waitingForKeyFrame = true
+        if (connected) {
+            waitingForKeyFrame   = true
+            keyFrameGateArmedAtMs = System.currentTimeMillis()
+        }
     }
 
     override fun publish(packet: EncodedPacket) {
         if (!connected) return
 
         // YouTube requires the very first video packet after the AVC sequence
-        // header to be an IDR (key) frame. Drop delta frames until we see one.
+        // header to be an IDR (key) frame. Drop delta frames until we see one —
+        // but only for up to KEY_FRAME_WAIT_TIMEOUT_MS. The requested IDR can
+        // fail to arrive at all (see the comment on KEY_FRAME_WAIT_TIMEOUT_MS);
+        // without this timeout that drops every video packet forever, which is
+        // far worse than the single visible glitch of letting one delta frame
+        // through without its key frame.
         if (packet.isVideo && waitingForKeyFrame) {
-            if (!packet.isKeyFrame) return
+            val gateOpenMs = System.currentTimeMillis() - keyFrameGateArmedAtMs
+            if (!packet.isKeyFrame && gateOpenMs < KEY_FRAME_WAIT_TIMEOUT_MS) return
+            if (!packet.isKeyFrame) {
+                Log.w(TAG, "Key-frame gate timed out after ${gateOpenMs}ms — the requested IDR " +
+                    "never arrived (encoder didn't honor the sync-frame request in time). " +
+                    "Letting a delta frame through so the stream doesn't go video-dark.")
+            }
             waitingForKeyFrame = false
         }
 
