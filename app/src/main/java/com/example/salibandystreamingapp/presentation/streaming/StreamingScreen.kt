@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayArrow as PlayIcon
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import com.example.salibandystreamingapp.domain.model.Period
@@ -51,6 +52,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -97,7 +99,9 @@ import com.example.salibandystreamingapp.domain.model.GoalEvent
 import com.example.salibandystreamingapp.domain.model.Player
 import com.example.salibandystreamingapp.domain.model.Score
 import com.example.salibandystreamingapp.domain.model.SavedReplay
+import com.example.salibandystreamingapp.domain.model.SavedTeam
 import com.example.salibandystreamingapp.domain.model.StreamStatus
+import com.example.salibandystreamingapp.domain.model.Team
 import com.example.salibandystreamingapp.presentation.settings.parseHexColor
 import kotlin.math.roundToInt
 
@@ -185,6 +189,11 @@ fun StreamingScreen(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
 
+        // The nav-arg `game` never changes after the initial setGame() call;
+        // `uiState.game` is what renameTeam()/selectStoredTeamForSide() update,
+        // so on-screen rendering must read this, not `game` directly.
+        val liveGame = uiState.game ?: game
+
         // ── Layer 1: full-screen camera with pinch-to-zoom ──────────────────
         // NOTE: only camera frames + the OpenGL scoreboard/ad overlays reach YouTube.
         // Everything in layers 2–5 is phone-screen-only.
@@ -247,7 +256,7 @@ fun StreamingScreen(
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
             }
             Text(
-                text = "${game.homeTeam.shortName}  vs  ${game.awayTeam.shortName}",
+                text = "${liveGame.homeTeam.shortName}  vs  ${liveGame.awayTeam.shortName}",
                 color = Color.White,
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.weight(1f)
@@ -309,7 +318,7 @@ fun StreamingScreen(
         // ── Layer 4: draggable scoreboard overlay ────────────────────────────
         uiState.currentScore?.let { score ->
             DraggableScoreboardOverlay(
-                game               = game,
+                game               = liveGame,
                 score              = score,
                 expanded           = uiState.scoreboardExpanded,
                 torneopalEnabled   = uiState.torneopalEnabled,
@@ -332,6 +341,8 @@ fun StreamingScreen(
                 onIncrementAway    = viewModel::incrementAwayScore,
                 onDecrementAway    = viewModel::decrementAwayScore,
                 onPositionChanged  = viewModel::onScoreboardMoved,
+                onEditHomeTeam     = { viewModel.openTeamNameEditor(isHome = true) },
+                onEditAwayTeam     = { viewModel.openTeamNameEditor(isHome = false) },
             )
         }
 
@@ -357,8 +368,15 @@ fun StreamingScreen(
                 onCancel           = viewModel::cancelGoalSelection,
                 modifier           = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(start = 12.dp, end = 12.dp, bottom = 140.dp)
-                    .fillMaxWidth()
+                    .padding(
+                        start  = 12.dp,
+                        end    = 12.dp,
+                        // No bottom bar to clear while picking a scorer — the
+                        // panel can drop almost to the screen edge, gaining
+                        // the vertical room it needs to show both rosters
+                        // without scrolling.
+                        bottom = if (uiState.goalTrackerExpanded) 12.dp else 140.dp
+                    )
             )
         }
 
@@ -378,15 +396,20 @@ fun StreamingScreen(
         }
 
         // ── Layer 6: bottom stream controls (phone screen only) ──────────────
+        // Hidden entirely while the operator is choosing a goal scorer: there's
+        // nothing to Go Live/Stop for mid-selection anyway, and hiding it frees
+        // up the vertical space the scorer panel needs to show both rosters
+        // without scrolling (landscape streaming is short on height, not width).
+        if (!uiState.goalTrackerExpanded) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
                 .background(Color(0xAA000000))
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             // Status text
             Text(
@@ -406,20 +429,22 @@ fun StreamingScreen(
                 )
             }
 
-            // Go Live / Stop — always last so it's as far down as possible
+            // Go Live / Stop — kept compact (not fillMaxWidth, smaller padding
+            // and icon/text) so it doesn't overwhelm the video preview.
+            // Always last so it's as far down as possible.
             when (uiState.streamStatus) {
                 is StreamStatus.Idle, is StreamStatus.Stopped, is StreamStatus.Error -> {
                     Button(
                         onClick  = { viewModel.startStream() },
                         enabled  = !uiState.isLoading,
                         colors   = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935)),
-                        modifier = Modifier.fillMaxWidth()
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 20.dp, vertical = 6.dp),
                     ) {
                         if (uiState.isLoading) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
                         } else {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null)
-                            Text("  Go Live")
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text(" Go Live", style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
@@ -427,13 +452,14 @@ fun StreamingScreen(
                     Button(
                         onClick  = { showStopDialog = true },
                         colors   = ButtonDefaults.buttonColors(containerColor = Color(0xFF555555)),
-                        modifier = Modifier.fillMaxWidth()
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 20.dp, vertical = 6.dp),
                     ) {
-                        Icon(Icons.Default.Stop, contentDescription = null)
-                        Text("  Stop Stream")
+                        Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text(" Stop Stream", style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
+        }
         }
 
         // ── Stop stream confirmation dialog ──────────────────────────────────
@@ -454,12 +480,105 @@ fun StreamingScreen(
             )
         }
 
+        // ── Team name / roster correction dialog ─────────────────────────────
+        uiState.editingTeamIsHome?.let { isHome ->
+            TeamNameEditDialog(
+                isHome         = isHome,
+                currentTeam    = if (isHome) liveGame.homeTeam else liveGame.awayTeam,
+                savedTeams     = uiState.savedTeams,
+                onRename       = { name, shortName -> viewModel.renameTeam(isHome, name, shortName) },
+                onSelectStored = { saved -> viewModel.selectStoredTeamForSide(isHome, saved) },
+                onDismiss      = viewModel::closeTeamNameEditor,
+            )
+        }
+
         // ── Snackbar ─────────────────────────────────────────────────────────
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
         )
     }
+}
+
+// ── Live team-name / roster correction dialog ─────────────────────────────────
+//
+// Reachable from the scoreboard's expanded chip (pencil icon next to each
+// team's short name). Two ways to fix a team here:
+//  1. Just retype the name/short name — for a typo, doesn't touch the roster.
+//  2. Pick one of the teams saved on the pre-stream setup screen — swaps in
+//     that team's name, short name, logo AND player roster together, for
+//     when the wrong team was selected before the stream started.
+
+@Composable
+private fun TeamNameEditDialog(
+    isHome: Boolean,
+    currentTeam: Team,
+    savedTeams: List<SavedTeam>,
+    onRename: (name: String, shortName: String) -> Unit,
+    onSelectStored: (SavedTeam) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var name      by remember(currentTeam.name) { mutableStateOf(currentTeam.name) }
+    var shortName by remember(currentTeam.shortName) { mutableStateOf(currentTeam.shortName) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (isHome) "Muokkaa kotijoukkuetta" else "Muokkaa vierasjoukkuetta") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    "Korjaa nimi, jos valittiin väärä joukkue tai nimessä on virhe.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value         = name,
+                    onValueChange = { name = it },
+                    label         = { Text("Joukkueen nimi") },
+                    singleLine    = true,
+                    modifier      = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value         = shortName,
+                    onValueChange = { shortName = it },
+                    label         = { Text("Lyhenne (scoreboard)") },
+                    singleLine    = true,
+                    modifier      = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick  = { if (name.isNotBlank() && shortName.isNotBlank()) onRename(name, shortName) },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Tallenna nimi") }
+
+                if (savedTeams.isNotEmpty()) {
+                    HorizontalDivider()
+                    Text(
+                        "…tai valitse tallennettu joukkue (vaihtaa myös pelaajalistan):",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    for (team in savedTeams) {
+                        OutlinedButton(
+                            onClick  = { onSelectStored(team) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(team.name, modifier = Modifier.weight(1f), textAlign = TextAlign.Start)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Sulje") }
+        }
+    )
 }
 
 // ── Advertisement phone-side preview overlay ──────────────────────────────────
@@ -673,10 +792,15 @@ private fun GoalTrackerChip(
     // 4-per-row grid left most of the width empty and forced a lot of
     // scrolling to reach every player.
     BoxWithConstraints(
+        // The collapsed button (above) must stay small — it's the incoming
+        // modifier that used to force full width on it. The expanded panel
+        // is the one that should be wide, so it claims fillMaxWidth() here
+        // instead of inheriting it from the call site.
         modifier = modifier
+            .fillMaxWidth()
             .background(bgColor, RoundedCornerShape(10.dp))
             .padding(10.dp)
-            .heightIn(max = 380.dp)
+            .heightIn(max = 480.dp)
     ) {
         val slotWidth = 66.dp // 62dp button + 4dp spacing
         val columnsPerRow = (maxWidth / slotWidth).toInt().coerceIn(4, 10)
@@ -890,6 +1014,8 @@ private fun DraggableScoreboardOverlay(
     onDecrementAway: () -> Unit,
     /** Called with normalised top-left coordinates (0..1) after each drag step. */
     onPositionChanged: (normX: Float, normY: Float) -> Unit = { _, _ -> },
+    onEditHomeTeam: () -> Unit = {},
+    onEditAwayTeam: () -> Unit = {},
 ) {
     val density = LocalDensity.current
 
@@ -942,6 +1068,8 @@ private fun DraggableScoreboardOverlay(
                 onDecrementHome     = onDecrementHome,
                 onIncrementAway     = onIncrementAway,
                 onDecrementAway     = onDecrementAway,
+                onEditHome          = onEditHomeTeam,
+                onEditAway          = onEditAwayTeam,
             )
         } else {
             ScoreboardChip(
@@ -1045,6 +1173,8 @@ private fun ExpandedScoreboardChip(
     onDecrementHome: () -> Unit,
     onIncrementAway: () -> Unit,
     onDecrementAway: () -> Unit,
+    onEditHome: () -> Unit = {},
+    onEditAway: () -> Unit = {},
 ) {
     // Local state for the clock-edit dialog
     var showClockEdit  by remember { mutableStateOf(false) }
@@ -1145,7 +1275,23 @@ private fun ExpandedScoreboardChip(
         ) {
             TeamLogo(url = homeLogoUrl, description = homeShort)
             Text(homeShort, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            IconButton(onClick = onEditHome, modifier = Modifier.size(20.dp)) {
+                Icon(
+                    Icons.Default.Edit,
+                    contentDescription = "Muokkaa kotijoukkuetta",
+                    tint = textColor.copy(alpha = 0.6f),
+                    modifier = Modifier.size(13.dp)
+                )
+            }
             Text("${score.homeGoals} – ${score.awayGoals}", color = textColor, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            IconButton(onClick = onEditAway, modifier = Modifier.size(20.dp)) {
+                Icon(
+                    Icons.Default.Edit,
+                    contentDescription = "Muokkaa vierasjoukkuetta",
+                    tint = textColor.copy(alpha = 0.6f),
+                    modifier = Modifier.size(13.dp)
+                )
+            }
             Text(awayShort, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             TeamLogo(url = awayLogoUrl, description = awayShort)
             Spacer(Modifier.weight(1f))

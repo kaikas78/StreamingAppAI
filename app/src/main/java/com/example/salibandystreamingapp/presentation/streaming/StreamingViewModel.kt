@@ -8,6 +8,8 @@ import com.example.salibandystreamingapp.domain.model.EncodedPacket
 import com.example.salibandystreamingapp.domain.model.EncoderConfig
 import com.example.salibandystreamingapp.domain.model.Game
 import com.example.salibandystreamingapp.domain.model.SavedReplay
+import com.example.salibandystreamingapp.domain.model.SavedTeam
+import com.example.salibandystreamingapp.domain.model.Team
 import com.example.salibandystreamingapp.domain.model.Period
 import com.example.salibandystreamingapp.domain.model.RtmpTarget
 import com.example.salibandystreamingapp.domain.model.Score
@@ -24,6 +26,7 @@ import com.example.salibandystreamingapp.domain.port.outbound.AudioEncoderPort
 import com.example.salibandystreamingapp.domain.port.outbound.ConfigurationPort
 import com.example.salibandystreamingapp.domain.port.outbound.OverlayRendererPort
 import com.example.salibandystreamingapp.domain.port.outbound.ReplayStoragePort
+import com.example.salibandystreamingapp.infrastructure.storage.db.SavedTeamDao
 import com.example.salibandystreamingapp.domain.port.outbound.StreamPublisherPort
 import com.example.salibandystreamingapp.domain.port.outbound.VideoCapturePort
 import com.example.salibandystreamingapp.domain.port.outbound.VideoEncoderPort
@@ -77,6 +80,7 @@ class StreamingViewModel @Inject constructor(
     private val overlayRendererPort: OverlayRendererPort,
     private val assetStoragePort: AssetStoragePort,
     private val replayStoragePort: ReplayStoragePort,
+    private val savedTeamDao: SavedTeamDao,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(StreamingUiState())
@@ -138,6 +142,22 @@ class StreamingViewModel @Inject constructor(
     @Volatile private var isReplayingFlag = false
 
     /**
+     * The (unshifted) encoder timestamp of the most recent VIDEO packet actually
+     * published to the RTMP stream. Used as the anchor point for shifting a
+     * replay clip's timestamps so it continues the live timeline seamlessly —
+     * see [playPacketsLiveInternal]. This is deliberately NOT derived from the
+     * clip's own timestamps: a clip loaded from a saved-replay file (played
+     * back much later, e.g. during an intermission) carries timestamps from
+     * whenever it was originally captured, which can be far behind where the
+     * live encoder clock has since advanced to. Anchoring on this field instead
+     * of the clip's own last timestamp keeps the RTMP timestamp sequence
+     * monotonically increasing no matter how old the clip is — sending a
+     * packet with a timestamp lower than one already published stalls the
+     * stream on the viewer's end (YouTube's player just spins).
+     */
+    @Volatile private var lastLiveVideoTimestampUs = 0L
+
+    /**
      * The preview [Surface] from the UI [SurfaceView].
      * Stored so we can restart the camera with the correct targets after
      * the stream starts (adds encoder surface) or stops (preview-only again).
@@ -147,6 +167,31 @@ class StreamingViewModel @Inject constructor(
     init {
         observeConnectionStatus()
         loadAds()
+        observeSavedTeams()
+    }
+
+    /**
+     * Keeps [StreamingUiState.savedTeams] in sync with the "saved teams" Room
+     * table — the same store the pre-stream setup screen writes to — so the
+     * live team-name-correction dialog can offer "pick a known team instead"
+     * without needing its own separate storage.
+     */
+    private fun observeSavedTeams() {
+        savedTeamDao.getAll()
+            .onEach { entities ->
+                val teams = entities.map { e ->
+                    SavedTeam(
+                        id        = e.id,
+                        name      = e.name,
+                        shortName = e.shortName,
+                        logoUri   = e.logoUri,
+                        rosterCsv = e.rosterCsv,
+                    )
+                }
+                _uiState.update { it.copy(savedTeams = teams) }
+            }
+            .catch { }
+            .launchIn(viewModelScope)
     }
 
     fun setGame(game: Game) {
@@ -459,7 +504,10 @@ class StreamingViewModel @Inject constructor(
                     videoEncoderPort.encodedPackets
                         .onEach { packet ->
                             replayBuffer.add(packet)
-                            if (!isReplayingFlag) streamPublisherPort.publish(packet)
+                            if (!isReplayingFlag) {
+                                streamPublisherPort.publish(packet)
+                                lastLiveVideoTimestampUs = packet.timestampUs
+                            }
                         }
                         .catch { }
                         .launchIn(sessionScope)
@@ -863,8 +911,16 @@ class StreamingViewModel @Inject constructor(
         val firstVideoUs   = videoPackets.first().timestampUs
         val lastVideoUs    = videoPackets.last().timestampUs
         val clipDurationUs = (lastVideoUs - firstVideoUs).coerceAtLeast(1L)
-        // Shift replay timestamps to start ONE_FRAME after the last buffered live frame.
-        val videoOffset    = lastVideoUs - firstVideoUs + ONE_FRAME_US
+        // Shift replay timestamps to start ONE_FRAME after the last timestamp
+        // actually published to the live stream. Anchoring on
+        // lastLiveVideoTimestampUs (the real encoder clock) rather than this
+        // clip's own lastVideoUs is what makes this work for a saved-replay
+        // clip too: its timestamps start back near 0 (or wherever it was
+        // captured), which by the time it's replayed during an intermission
+        // is far behind the live encoder's current position. Using the clip's
+        // own span there would send RTMP timestamps that jump backwards,
+        // which is what was stalling playback (endless YouTube buffering).
+        val videoOffset    = lastLiveVideoTimestampUs - firstVideoUs + ONE_FRAME_US
 
         // Show REPLAY badge in the live feed BEFORE gating it so the badge
         // actually reaches YouTube.  Pre-encoded replay packets don't pass
@@ -946,6 +1002,83 @@ class StreamingViewModel @Inject constructor(
         _uiState.update { it.copy(savedReplaysExpanded = !it.savedReplaysExpanded) }
     }
 
+    // ── Live team-name correction ─────────────────────────────────────────
+    // Lets the operator fix a wrong team pick or a typo'd name on the
+    // scoreboard without stopping the stream.
+
+    /** Opens the rename dialog for the home (isHome=true) or away team. */
+    fun openTeamNameEditor(isHome: Boolean) {
+        _uiState.update { it.copy(editingTeamIsHome = isHome) }
+    }
+
+    fun closeTeamNameEditor() {
+        _uiState.update { it.copy(editingTeamIsHome = null) }
+    }
+
+    /**
+     * Corrects the name/short name of the currently live team. Updates the
+     * on-screen scoreboard chip immediately and re-pushes the scoreboard
+     * texture so the YouTube stream output reflects it too — the roster used
+     * by the goal-scorer picker is left untouched (use
+     * [selectStoredTeamForSide] when the roster also needs to change).
+     */
+    fun renameTeam(isHome: Boolean, name: String, shortName: String) {
+        val current = _uiState.value.game ?: return
+        val trimmedName  = name.trim()
+        val trimmedShort = shortName.trim()
+        if (trimmedName.isEmpty() || trimmedShort.isEmpty()) return
+
+        val updatedGame = if (isHome) {
+            current.copy(homeTeam = current.homeTeam.copy(name = trimmedName, shortName = trimmedShort))
+        } else {
+            current.copy(awayTeam = current.awayTeam.copy(name = trimmedName, shortName = trimmedShort))
+        }
+        _uiState.update { it.copy(game = updatedGame, editingTeamIsHome = null) }
+        _uiState.value.currentScore?.let { score -> pushScoreboardOverlay(updatedGame, score) }
+    }
+
+    /**
+     * Replaces the currently live team with a previously-saved one — name,
+     * short name and logo — AND swaps in that saved team's roster so the
+     * goal-scorer picker stays consistent with who's actually on the
+     * scoreboard. The roster/logo are also persisted via [configurationPort]
+     * so they're still there next time this side is set up, matching how the
+     * pre-stream setup screen already stores them.
+     */
+    fun selectStoredTeamForSide(isHome: Boolean, saved: SavedTeam) {
+        val current = _uiState.value.game ?: return
+        val roster  = parseRosterCsv(saved.rosterCsv)
+        val logoUri = saved.logoUri.ifBlank { null }
+
+        val updatedGame = if (isHome) {
+            current.copy(homeTeam = current.homeTeam.copy(name = saved.name, shortName = saved.shortName, logoUri = logoUri))
+        } else {
+            current.copy(awayTeam = current.awayTeam.copy(name = saved.name, shortName = saved.shortName, logoUri = logoUri))
+        }
+
+        viewModelScope.launch {
+            if (isHome) {
+                configurationPort.saveHomeTeamRosterCsv(saved.rosterCsv)
+                configurationPort.saveHomeTeamLogoUrl(saved.logoUri)
+            } else {
+                configurationPort.saveAwayTeamRosterCsv(saved.rosterCsv)
+                configurationPort.saveAwayTeamLogoUrl(saved.logoUri)
+            }
+        }
+
+        _uiState.update {
+            it.copy(
+                game              = updatedGame,
+                editingTeamIsHome = null,
+                homeRoster        = if (isHome) roster else it.homeRoster,
+                awayRoster        = if (!isHome) roster else it.awayRoster,
+                homeTeamLogoUrl   = if (isHome) saved.logoUri else it.homeTeamLogoUrl,
+                awayTeamLogoUrl   = if (!isHome) saved.logoUri else it.awayTeamLogoUrl,
+            )
+        }
+        _uiState.value.currentScore?.let { score -> pushScoreboardOverlay(updatedGame, score) }
+    }
+
     fun toggleScoreboardExpanded() {
         _uiState.update { it.copy(scoreboardExpanded = !it.scoreboardExpanded) }
     }
@@ -1013,7 +1146,12 @@ class StreamingViewModel @Inject constructor(
             .onEach { newScore ->
                 val previousScore = _uiState.value.currentScore
                 _uiState.update { it.copy(currentScore = newScore) }
-                pushScoreboardOverlay(game, newScore)
+                // Use the CURRENT game from uiState, not the [game] this sync
+                // loop was launched with: the operator may have corrected a
+                // team name via renameTeam()/selectStoredTeamForSide() after
+                // the stream started, and this 30 s poll must not silently
+                // stamp the old name back onto the live scoreboard overlay.
+                pushScoreboardOverlay(_uiState.value.game ?: game, newScore)
 
                 // If Torneopal reports the game is now InProgress and the local
                 // clock is not yet running, start it so it ticks smoothly between

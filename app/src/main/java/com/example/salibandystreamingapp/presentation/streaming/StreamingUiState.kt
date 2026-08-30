@@ -5,6 +5,7 @@ import com.example.salibandystreamingapp.domain.model.Game
 import com.example.salibandystreamingapp.domain.model.GoalEvent
 import com.example.salibandystreamingapp.domain.model.Player
 import com.example.salibandystreamingapp.domain.model.SavedReplay
+import com.example.salibandystreamingapp.domain.model.SavedTeam
 import com.example.salibandystreamingapp.domain.model.Score
 import com.example.salibandystreamingapp.domain.model.StreamSession
 import com.example.salibandystreamingapp.domain.model.StreamStatus
@@ -86,4 +87,15 @@ data class StreamingUiState(
     val zoomRatio: Float = 1.0f,
     /** Maximum digital zoom supported by the device camera (1.0 = not supported). */
     val maxZoomRatio: Float = 1.0f,
+    // ── Live team-name correction ────────────────────────────────────────
+    /**
+     * Which team's "edit name" dialog is open: true = home, false = away,
+     * null = closed. Lets the operator fix a typo or a wrong-team selection
+     * on the scoreboard without stopping the stream.
+     */
+    val editingTeamIsHome: Boolean? = null,
+    /** Teams saved from the pre-stream setup screen — offered as a quick pick
+     *  when correcting a team, since selecting one also swaps in that team's
+     *  saved roster so the goal-scorer picker stays consistent. */
+    val savedTeams: List<SavedTeam> = emptyList(),
 )
