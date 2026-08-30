@@ -19,6 +19,7 @@ import com.example.salibandystreamingapp.domain.port.outbound.AudioEncoderPort
 import com.example.salibandystreamingapp.domain.port.outbound.ConfigurationPort
 import com.example.salibandystreamingapp.domain.port.outbound.OverlayRendererPort
 import com.example.salibandystreamingapp.domain.port.outbound.ReplayStoragePort
+import com.example.salibandystreamingapp.infrastructure.storage.db.SavedTeamDao
 import com.example.salibandystreamingapp.domain.port.outbound.StreamPublisherPort
 import com.example.salibandystreamingapp.domain.port.outbound.VideoCapturePort
 import com.example.salibandystreamingapp.domain.port.outbound.VideoEncoderPort
@@ -61,6 +62,7 @@ class StreamingViewModelTest {
     private lateinit var overlayRendererPort: OverlayRendererPort
     private lateinit var assetStoragePort: AssetStoragePort
     private lateinit var replayStoragePort: ReplayStoragePort
+    private lateinit var savedTeamDao: SavedTeamDao
     private lateinit var viewModel: StreamingViewModel
 
     private val game = Game(
@@ -116,11 +118,18 @@ class StreamingViewModelTest {
             coEvery { getAdvertisements() } returns Result.success(emptyList())
         }
         replayStoragePort   = mockk(relaxed = true)
+        // getAll() backs StreamingViewModel's observeSavedTeams(); stub it explicitly
+        // (rather than relying on relaxed-mock defaults for a Flow-returning function)
+        // so the "known teams" list is just empty in tests, same as everything else here.
+        savedTeamDao = mockk(relaxed = true) {
+            every { getAll() } returns emptyFlow()
+        }
         viewModel = StreamingViewModel(
             startStreamUseCase, stopStreamUseCase, syncScoreUseCase,
             updateScoreManuallyUseCase, fetchLastGoalUseCase, configurationPort,
             youTubeApiPort, streamPublisherPort, videoCapturePort, videoEncoderPort,
-            audioEncoderPort, overlayRendererPort, assetStoragePort, replayStoragePort
+            audioEncoderPort, overlayRendererPort, assetStoragePort, replayStoragePort,
+            savedTeamDao
         )
     }
 
