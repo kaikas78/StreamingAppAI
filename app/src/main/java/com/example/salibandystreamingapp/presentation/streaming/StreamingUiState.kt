@@ -4,6 +4,7 @@ import com.example.salibandystreamingapp.domain.model.Advertisement
 import com.example.salibandystreamingapp.domain.model.Game
 import com.example.salibandystreamingapp.domain.model.GoalEvent
 import com.example.salibandystreamingapp.domain.model.Player
+import com.example.salibandystreamingapp.domain.model.SavedReplay
 import com.example.salibandystreamingapp.domain.model.Score
 import com.example.salibandystreamingapp.domain.model.StreamSession
 import com.example.salibandystreamingapp.domain.model.StreamStatus
@@ -53,6 +54,10 @@ data class StreamingUiState(
     val isReplaying: Boolean = false,
     val replayProgress: Float = 0f,
     val replayDurationSeconds: Int = 10,
+    /** Replays auto-saved to their own file this session, most recent first. */
+    val savedReplays: List<SavedReplay> = emptyList(),
+    /** Whether the Saved Replays panel is expanded on screen. */
+    val savedReplaysExpanded: Boolean = false,
     // ── Player rosters & manual goal tracker ─────────────────────────────
     /** Home team roster loaded from Settings CSV, sorted by number. */
     val homeRoster: List<Player> = emptyList(),

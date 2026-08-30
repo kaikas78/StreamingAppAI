@@ -4,8 +4,10 @@ import android.view.Surface
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.salibandystreamingapp.domain.model.Advertisement
+import com.example.salibandystreamingapp.domain.model.EncodedPacket
 import com.example.salibandystreamingapp.domain.model.EncoderConfig
 import com.example.salibandystreamingapp.domain.model.Game
+import com.example.salibandystreamingapp.domain.model.SavedReplay
 import com.example.salibandystreamingapp.domain.model.Period
 import com.example.salibandystreamingapp.domain.model.RtmpTarget
 import com.example.salibandystreamingapp.domain.model.Score
@@ -21,6 +23,7 @@ import com.example.salibandystreamingapp.domain.port.outbound.AssetStoragePort
 import com.example.salibandystreamingapp.domain.port.outbound.AudioEncoderPort
 import com.example.salibandystreamingapp.domain.port.outbound.ConfigurationPort
 import com.example.salibandystreamingapp.domain.port.outbound.OverlayRendererPort
+import com.example.salibandystreamingapp.domain.port.outbound.ReplayStoragePort
 import com.example.salibandystreamingapp.domain.port.outbound.StreamPublisherPort
 import com.example.salibandystreamingapp.domain.port.outbound.VideoCapturePort
 import com.example.salibandystreamingapp.domain.port.outbound.VideoEncoderPort
@@ -38,6 +41,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
@@ -72,6 +76,7 @@ class StreamingViewModel @Inject constructor(
     private val audioEncoderPort: AudioEncoderPort,
     private val overlayRendererPort: OverlayRendererPort,
     private val assetStoragePort: AssetStoragePort,
+    private val replayStoragePort: ReplayStoragePort,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(StreamingUiState())
@@ -161,9 +166,13 @@ class StreamingViewModel @Inject constructor(
             val homeRoster         = parseRosterCsv(configurationPort.getHomeTeamRosterCsv())
             val awayRoster         = parseRosterCsv(configurationPort.getAwayTeamRosterCsv())
             val bannerDurationMs   = configurationPort.getGoalBannerDurationSeconds() * 1_000L
+            // Fresh game — any replays saved by a previous game shouldn't linger
+            // in this one's Saved Replays panel.
+            replayStoragePort.clearAll()
             _uiState.update {
                 it.copy(
                     game                    = game,
+                    savedReplays            = emptyList(),
                     torneopalEnabled        = torneopalEnabled,
                     currentScore            = if (!torneopalEnabled) zeroScore() else null,
                     homeTeamLogoUrl         = homeLogoUrl,
@@ -787,6 +796,10 @@ class StreamingViewModel @Inject constructor(
      *
      * Live frames keep accumulating in the buffer during playback, so
      * another replay can be triggered immediately after this one finishes.
+     *
+     * The captured clip is also muxed into its own file in the background (see
+     * [saveReplayToFile]) so it can be shown again later via [playSavedReplay] —
+     * e.g. during an intermission — without needing to catch the moment live.
      */
     fun triggerReplay() {
         if (isReplayingFlag) return
@@ -799,76 +812,138 @@ class StreamingViewModel @Inject constructor(
             return
         }
 
-        // ── Pre-compute everything before touching the live gate ─────────
-        // Any work done AFTER isReplayingFlag = true creates a gap where no
-        // video reaches YouTube. Prepare all values here first.
         val videoPackets = packets.filter { it.isVideo }
         if (videoPackets.isEmpty()) return
 
+        saveReplayToFile(videoPackets)
+        playPacketsLive(videoPackets, capUs = durationMs * 1_000L)
+    }
+
+    /**
+     * Plays a clip previously written by [saveReplayToFile] back into the live
+     * stream, through the exact same gating/handoff sequence [triggerReplay]
+     * uses for a fresh buffer snapshot — only the packet source differs.
+     * Meant to be called from the Saved Replays panel, typically during an
+     * intermission.
+     */
+    fun playSavedReplay(replay: SavedReplay) {
+        if (isReplayingFlag) return
+        if (_uiState.value.streamStatus !is StreamStatus.Live) return
+
+        replayJob?.cancel()
+        replayJob = viewModelScope.launch {
+            val videoPackets = replayStoragePort.loadReplayPackets(replay).getOrNull()
+            if (videoPackets.isNullOrEmpty()) {
+                _uiState.update { it.copy(errorMessage = "Could not load saved replay \"${replay.label}\".") }
+                return@launch
+            }
+            // The file on disk already IS exactly the captured clip — no further
+            // trimming needed, so cap far beyond its real length.
+            playPacketsLiveInternal(videoPackets, capUs = Long.MAX_VALUE)
+        }
+    }
+
+    /** Cancels any in-flight replay and starts [playPacketsLiveInternal] for [videoPackets]. */
+    private fun playPacketsLive(videoPackets: List<EncodedPacket>, capUs: Long) {
+        replayJob?.cancel()
+        replayJob = viewModelScope.launch {
+            playPacketsLiveInternal(videoPackets, capUs)
+        }
+    }
+
+    /**
+     * Core replay playback loop, shared by [triggerReplay] (a fresh buffer
+     * snapshot) and [playSavedReplay] (packets loaded back from a saved file).
+     */
+    private suspend fun playPacketsLiveInternal(videoPackets: List<EncodedPacket>, capUs: Long) {
+        // ── Pre-compute everything before touching the live gate ─────────
+        // Any work done AFTER isReplayingFlag = true creates a gap where no
+        // video reaches YouTube. Prepare all values here first.
         val ONE_FRAME_US   = 33_333L
         val firstVideoUs   = videoPackets.first().timestampUs
         val lastVideoUs    = videoPackets.last().timestampUs
         val clipDurationUs = (lastVideoUs - firstVideoUs).coerceAtLeast(1L)
-        // Never deliver more than the configured window of video.
-        val capUs          = durationMs * 1_000L
         // Shift replay timestamps to start ONE_FRAME after the last buffered live frame.
         val videoOffset    = lastVideoUs - firstVideoUs + ONE_FRAME_US
 
-        replayJob?.cancel()
-        replayJob = viewModelScope.launch {
-            // Show REPLAY badge in the live feed BEFORE gating it so the badge
-            // actually reaches YouTube.  Pre-encoded replay packets don't pass
-            // through the GL compositor, so the badge must be burned into a few
-            // live frames first.  ~120 ms ≈ 3-4 frames at 30 fps.
-            overlayRendererPort.updateReplayIndicator(true)
-            delay(120)
+        // Show REPLAY badge in the live feed BEFORE gating it so the badge
+        // actually reaches YouTube.  Pre-encoded replay packets don't pass
+        // through the GL compositor, so the badge must be burned into a few
+        // live frames first.  ~120 ms ≈ 3-4 frames at 30 fps.
+        overlayRendererPort.updateReplayIndicator(true)
+        delay(120)
 
-            // Gate live video — immediately followed by the first replay packet.
-            isReplayingFlag = true
-            _uiState.update { it.copy(isReplaying = true, replayProgress = 0f) }
+        // Gate live video — immediately followed by the first replay packet.
+        isReplayingFlag = true
+        _uiState.update { it.copy(isReplaying = true, replayProgress = 0f) }
 
-            // ── Send replay VIDEO only, wall-clock timed ──────────────────
-            // Audio is NOT replayed from the buffer. Live mic audio already
-            // flows through continuously (it is never gated), so the viewer
-            // hears the commentator over the replay — standard sports practice.
-            // Sending pre-recorded audio as a burst previously caused YouTube
-            // to stall waiting for video to catch up to the advanced audio.
-            val replayStartMs = System.currentTimeMillis()
+        // ── Send replay VIDEO only, wall-clock timed ──────────────────
+        // Audio is NOT replayed from the buffer. Live mic audio already
+        // flows through continuously (it is never gated), so the viewer
+        // hears the commentator over the replay — standard sports practice.
+        // Sending pre-recorded audio as a burst previously caused YouTube
+        // to stall waiting for video to catch up to the advanced audio.
+        val replayStartMs = System.currentTimeMillis()
 
-            for (packet in videoPackets) {
-                val packetOffsetUs = packet.timestampUs - firstVideoUs
-                if (packetOffsetUs > capUs) break        // hard duration cap
+        for (packet in videoPackets) {
+            val packetOffsetUs = packet.timestampUs - firstVideoUs
+            if (packetOffsetUs > capUs) break        // hard duration cap
 
-                val targetMs  = packetOffsetUs / 1_000L
-                val elapsedMs = System.currentTimeMillis() - replayStartMs
-                val waitMs    = targetMs - elapsedMs
-                if (waitMs > 0L) delay(waitMs)
+            val targetMs  = packetOffsetUs / 1_000L
+            val elapsedMs = System.currentTimeMillis() - replayStartMs
+            val waitMs    = targetMs - elapsedMs
+            if (waitMs > 0L) delay(waitMs)
 
-                streamPublisherPort.publish(
-                    packet.copy(timestampUs = packet.timestampUs + videoOffset)
-                )
+            streamPublisherPort.publish(
+                packet.copy(timestampUs = packet.timestampUs + videoOffset)
+            )
 
-                val progress = (packetOffsetUs.toFloat() / clipDurationUs.toFloat()).coerceIn(0f, 1f)
-                _uiState.update { it.copy(replayProgress = progress) }
-            }
-
-            // ── Handoff back to live ──────────────────────────────────────
-            // 1. Ask the encoder to produce an IDR on the very next frame.
-            //    Without this, YouTube stalls waiting for the next natural
-            //    key-frame (up to KEY_FRAME_INTERVAL = 2 s away).
-            videoEncoderPort.requestKeyFrame()
-            // 2. Re-arm the publisher's IDR gate so it drops any delta frames
-            //    that arrive before the requested IDR is ready.
-            streamPublisherPort.armKeyFrameGate()
-            // 3. Release the live video gate — the first IDR passes through;
-            //    all preceding delta frames are silently discarded.
-            isReplayingFlag = false
-            _uiState.update { it.copy(isReplaying = false, replayProgress = 0f) }
-            // Keep the badge visible briefly in the live stream so viewers can
-            // see when replay ends (~2 s is enough to read it).
-            delay(2000)
-            overlayRendererPort.updateReplayIndicator(false)
+            val progress = (packetOffsetUs.toFloat() / clipDurationUs.toFloat()).coerceIn(0f, 1f)
+            _uiState.update { it.copy(replayProgress = progress) }
         }
+
+        // ── Handoff back to live ──────────────────────────────────────
+        // 1. Ask the encoder to produce an IDR on the very next frame.
+        //    Without this, YouTube stalls waiting for the next natural
+        //    key-frame (up to KEY_FRAME_INTERVAL = 2 s away).
+        videoEncoderPort.requestKeyFrame()
+        // 2. Re-arm the publisher's IDR gate so it drops any delta frames
+        //    that arrive before the requested IDR is ready.
+        streamPublisherPort.armKeyFrameGate()
+        // 3. Release the live video gate — the first IDR passes through;
+        //    all preceding delta frames are silently discarded.
+        isReplayingFlag = false
+        _uiState.update { it.copy(isReplaying = false, replayProgress = 0f) }
+        // Keep the badge visible briefly in the live stream so viewers can
+        // see when replay ends (~2 s is enough to read it).
+        delay(2000)
+        overlayRendererPort.updateReplayIndicator(false)
+    }
+
+    /**
+     * Muxes [videoPackets] into their own MP4 file in the background — this
+     * runs independently of [playPacketsLiveInternal], so it never delays or
+     * blocks the live replay itself — and adds the result to
+     * [StreamingUiState.savedReplays] so it shows up in the Saved Replays
+     * panel. Does nothing visible if saving fails (e.g. disk full); the live
+     * replay the operator actually asked for still played either way.
+     */
+    private fun saveReplayToFile(videoPackets: List<EncodedPacket>) {
+        viewModelScope.launch {
+            val (sps, pps) = videoEncoderPort.videoInfo.first()
+            // Matches what StartStreamUseCase always configures the encoder with.
+            val resolution = EncoderConfig().resolution
+            val label = "Replay ${_uiState.value.savedReplays.size + 1}"
+            replayStoragePort.saveReplay(videoPackets, sps, pps, resolution.width, resolution.height, label)
+                .onSuccess { saved ->
+                    _uiState.update { it.copy(savedReplays = listOf(saved) + it.savedReplays) }
+                }
+        }
+    }
+
+    /** Shows/hides the Saved Replays panel — e.g. during an intermission. */
+    fun toggleSavedReplaysPanel() {
+        _uiState.update { it.copy(savedReplaysExpanded = !it.savedReplaysExpanded) }
     }
 
     fun toggleScoreboardExpanded() {

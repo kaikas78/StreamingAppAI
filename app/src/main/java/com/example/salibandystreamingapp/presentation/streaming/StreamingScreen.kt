@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -95,6 +96,7 @@ import com.example.salibandystreamingapp.domain.model.Game
 import com.example.salibandystreamingapp.domain.model.GoalEvent
 import com.example.salibandystreamingapp.domain.model.Player
 import com.example.salibandystreamingapp.domain.model.Score
+import com.example.salibandystreamingapp.domain.model.SavedReplay
 import com.example.salibandystreamingapp.domain.model.StreamStatus
 import com.example.salibandystreamingapp.presentation.settings.parseHexColor
 import kotlin.math.roundToInt
@@ -276,9 +278,32 @@ fun StreamingScreen(
                     onClick   = viewModel::toggleAdVisibility,
                 )
             }
+            // ── Saved Replays toggle — browse/play clips saved from earlier
+            // instant replays, typically during an intermission. ───────────
+            if (uiState.savedReplays.isNotEmpty()) {
+                IconButton(onClick = viewModel::toggleSavedReplaysPanel) {
+                    Text("\uD83C\uDFAC", fontSize = 20.sp) // clapper board emoji
+                }
+            }
             IconButton(onClick = onNavigateToOverlaySettings) {
                 Icon(Icons.Default.Settings, contentDescription = "Overlay settings", tint = Color.White)
             }
+        }
+
+        // ── Layer 3b: saved replays panel (phone screen only) ────────────────
+        // Lets the operator browse/play clips saved from earlier instant
+        // replays — typically used during an intermission to fill the break
+        // with a highlight reel, without needing to catch each moment live.
+        if (uiState.savedReplaysExpanded) {
+            SavedReplaysPanel(
+                replays  = uiState.savedReplays,
+                isLive   = uiState.streamStatus is StreamStatus.Live,
+                onPlay   = viewModel::playSavedReplay,
+                onClose  = viewModel::toggleSavedReplaysPanel,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 56.dp, end = 12.dp)
+            )
         }
 
         // ── Layer 4: draggable scoreboard overlay ────────────────────────────
@@ -511,6 +536,94 @@ private fun AdControlRow(
             maxLines = 1,
         )
     }
+}
+
+// ── Saved replays panel ───────────────────────────────────────────────────────
+//
+// Lists clips saved from earlier instant replays this game, most recent
+// first. Tapping one plays it back into the live stream through the same
+// gating mechanism a live replay uses — see StreamingViewModel.playSavedReplay.
+
+@Composable
+private fun SavedReplaysPanel(
+    replays: List<SavedReplay>,
+    isLive: Boolean,
+    onPlay: (SavedReplay) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bgColor   = Color(0xDD000000)
+    val textColor = Color.White
+
+    Column(
+        modifier = modifier
+            .widthIn(max = 260.dp)
+            .background(bgColor, RoundedCornerShape(10.dp))
+            .padding(10.dp)
+            .heightIn(max = 320.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("\uD83C\uDFAC  Saved Replays", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            IconButton(onClick = onClose, modifier = Modifier.size(24.dp)) {
+                Icon(Icons.Default.Close, contentDescription = "Close", tint = textColor)
+            }
+        }
+
+        if (!isLive) {
+            Text(
+                "Go live to play a saved replay into the stream.",
+                color = textColor.copy(alpha = 0.6f),
+                fontSize = 11.sp,
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            for (replay in replays) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(replay.label, color = textColor, fontSize = 13.sp, maxLines = 1)
+                        Text(
+                            formatReplayDuration(replay.durationMs),
+                            color = textColor.copy(alpha = 0.6f),
+                            fontSize = 10.sp,
+                        )
+                    }
+                    FilledTonalIconButton(
+                        onClick  = { onPlay(replay) },
+                        enabled  = isLive,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.PlayArrow,
+                            contentDescription = "Play \"${replay.label}\" into the stream",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatReplayDuration(durationMs: Long): String {
+    val totalSeconds = (durationMs / 1000L).coerceAtLeast(0L)
+    val minutes = totalSeconds / 60
+    val seconds = totalSeconds % 60
+    return "%d:%02d".format(minutes, seconds)
 }
 
 // ── Manual goal tracker chip ─────────────────────────────────────────────────

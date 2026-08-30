@@ -12,6 +12,7 @@ import com.example.salibandystreamingapp.domain.port.outbound.AudioEncoderPort
 import com.example.salibandystreamingapp.domain.port.outbound.ConfigurationPort
 import com.example.salibandystreamingapp.domain.port.outbound.GameDataPort
 import com.example.salibandystreamingapp.domain.port.outbound.OverlayRendererPort
+import com.example.salibandystreamingapp.domain.port.outbound.ReplayStoragePort
 import com.example.salibandystreamingapp.domain.port.outbound.StreamPublisherPort
 import com.example.salibandystreamingapp.domain.port.outbound.VideoCapturePort
 import com.example.salibandystreamingapp.domain.port.outbound.VideoEncoderPort
@@ -24,6 +25,7 @@ import com.example.salibandystreamingapp.infrastructure.storage.RoomAssetAdapter
 import com.example.salibandystreamingapp.infrastructure.storage.db.AdvertisementDao
 import com.example.salibandystreamingapp.infrastructure.storage.db.AppDatabase
 import com.example.salibandystreamingapp.infrastructure.storage.db.SavedTeamDao
+import com.example.salibandystreamingapp.infrastructure.streaming.MediaMuxerReplayStorage
 import com.example.salibandystreamingapp.infrastructure.streaming.RtmpStreamAdapter
 import com.example.salibandystreamingapp.infrastructure.torneopal.TorneopalApiAdapter
 import dagger.Binds
@@ -82,6 +84,9 @@ abstract class InfrastructureBindingsModule {
 
     @Binds @Singleton
     abstract fun bindOverlayRendererPort(impl: OpenGlOverlayAdapter): OverlayRendererPort
+
+    @Binds @Singleton
+    abstract fun bindReplayStoragePort(impl: MediaMuxerReplayStorage): ReplayStoragePort
 
     @Binds @Singleton
     abstract fun bindAssetStoragePort(impl: RoomAssetAdapter): AssetStoragePort
