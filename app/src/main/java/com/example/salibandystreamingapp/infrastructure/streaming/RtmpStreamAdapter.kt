@@ -10,10 +10,13 @@ import com.example.salibandystreamingapp.domain.port.outbound.StreamPublisherPor
 import com.pedro.common.ConnectChecker
 import com.pedro.rtmp.rtmp.RtmpClient
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 
 private const val TAG = "RtmpStreamAdapter"
@@ -49,6 +52,38 @@ class RtmpStreamAdapter @Inject constructor(
     @Volatile private var connected = false
 
     /**
+     * A fresh [RtmpClient] per connection attempt, tagged with a generation
+     * number.
+     *
+     * Pedro's client does blocking socket I/O that cannot be cancelled: when a
+     * reconnect attempt has to be abandoned (the timeout watchdog in
+     * StreamingViewModel.scheduleReconnect()), the thread running its
+     * connect() can still be parked inside the TCP handshake long after the
+     * app has given up and moved on — for as long as the OS takes to fail the
+     * connection.
+     *
+     * Reusing one long-lived instance across attempts is what wedged the
+     * publisher for good: the next connect(), or a disconnect() issued to
+     * "reset" it, would then run concurrently with that stuck call on the same
+     * object. And because the instance used to live for the whole app process,
+     * once wedged it stayed wedged — which is why even a manual Stop Stream +
+     * Go Live eventually stopped recovering and only killing the app did.
+     *
+     * With one instance per attempt, an abandoned client is simply garbage:
+     * [activeGeneration] is the only generation whose callbacks may touch this
+     * adapter's state, so its late callbacks (including a late success) are
+     * ignored, and it is torn down on a throwaway thread so a stuck teardown
+     * can't block the new attempt either. A brand-new instance is also never
+     * in a dirty half-connected state, so no pre-connect reset is needed —
+     * which removes the disconnect()-before-connect() hack that broke the
+     * first connection, and then the manual restart, in earlier attempts at
+     * this bug.
+     */
+    private val generationCounter = AtomicInteger(0)
+    @Volatile private var activeGeneration = 0
+    @Volatile private var activeClient: RtmpClient? = null
+
+    /**
      * Set to true whenever we (re-)connect so that delta frames are dropped
      * until the first IDR (key) frame arrives. YouTube requires the first
      * video data after the AVC sequence header to be a key frame; sending a
@@ -75,12 +110,21 @@ class RtmpStreamAdapter @Inject constructor(
     @Volatile private var cachedSampleRate: Int?     = null
     @Volatile private var cachedIsStereo  : Boolean? = null
 
-    private val connectChecker = object : ConnectChecker {
+    /**
+     * Builds the [ConnectChecker] for one client generation. Every callback
+     * first checks that its generation is still the active one: an abandoned
+     * attempt (see [activeClient]) can call back at any time, and must never
+     * overwrite the state of the attempt that replaced it.
+     */
+    private fun connectCheckerFor(generation: Int): ConnectChecker = object : ConnectChecker {
         override fun onConnectionStarted(url: String) {
+            if (generation != activeGeneration) return
             _connectionStatus.value = StreamStatus.Connecting
         }
 
         override fun onConnectionSuccess() {
+            if (generation != activeGeneration) return
+            val client = activeClient ?: return
             connected = true
             waitingForKeyFrame   = true   // require an IDR before sending video
             keyFrameGateArmedAtMs = System.currentTimeMillis()
@@ -88,11 +132,14 @@ class RtmpStreamAdapter @Inject constructor(
             // Re-send the AVC decoder-configuration record now that the RTMP
             // publish stream is open. This must happen after onConnectionSuccess,
             // not when the encoder first emits the format change, because the
-            // RTMP handshake may not have completed at that earlier point.
+            // RTMP handshake may not have completed at that earlier point — and
+            // it matters even more now that every attempt uses a brand-new
+            // client, which knows nothing about the codec until these cached
+            // values are replayed into it.
             val sps = cachedSps
             val pps = cachedPps
             if (sps != null && pps != null) {
-                rtmpClient.setVideoInfo(ByteBuffer.wrap(sps), ByteBuffer.wrap(pps), null)
+                client.setVideoInfo(ByteBuffer.wrap(sps), ByteBuffer.wrap(pps), null)
             }
             // Re-send AAC parameters. YouTube requires a valid audio track;
             // without one the stream is connected at the RTMP level but the
@@ -100,12 +147,13 @@ class RtmpStreamAdapter @Inject constructor(
             val sr     = cachedSampleRate
             val stereo = cachedIsStereo
             if (sr != null && stereo != null) {
-                rtmpClient.setAudioInfo(sr, stereo)
+                client.setAudioInfo(sr, stereo)
             }
             _connectionStatus.value = StreamStatus.Live
         }
 
         override fun onConnectionFailed(reason: String) {
+            if (generation != activeGeneration) return
             connected = false
             waitingForKeyFrame = false
             retryCount++
@@ -115,12 +163,14 @@ class RtmpStreamAdapter @Inject constructor(
         override fun onNewBitrate(bitrate: Long) { /* telemetry — ignored for now */ }
 
         override fun onDisconnect() {
+            if (generation != activeGeneration) return
             connected = false
             waitingForKeyFrame = false
             _connectionStatus.value = StreamStatus.Stopped
         }
 
         override fun onAuthError() {
+            if (generation != activeGeneration) return
             connected = false
             waitingForKeyFrame = false
             _connectionStatus.value = StreamStatus.Error("Authentication failed", retryCount)
@@ -129,7 +179,18 @@ class RtmpStreamAdapter @Inject constructor(
         override fun onAuthSuccess() { /* authenticated — connection continues */ }
     }
 
-    private val rtmpClient: RtmpClient by lazy { RtmpClient(connectChecker) }
+    /**
+     * Tear down an abandoned client without ever waiting for it. Its thread may
+     * still be stuck inside a blocking connect(), in which case disconnect() on
+     * that same instance can block just as long — and the whole point of giving
+     * each attempt its own client is that the new attempt never has to wait for
+     * the previous one to die.
+     */
+    private fun disposeOffThread(client: RtmpClient) {
+        Thread { runCatching { client.disconnect() } }
+            .apply { isDaemon = true }
+            .start()
+    }
 
     /**
      * Reusable [MediaCodec.BufferInfo] for [publish].
@@ -141,38 +202,51 @@ class RtmpStreamAdapter @Inject constructor(
      */
     private val publishBufferInfo = MediaCodec.BufferInfo()
 
-    override suspend fun connect(target: RtmpTarget): Result<Unit> {
-        return try {
-            // Reset the underlying RTMP client before every connect attempt —
-            // first connect or reconnect alike. This is what actually
-            // distinguishes a manual Stop-then-Start (which was confirmed
-            // working: reconnecting fine) from the automatic reconnect loop
-            // (which was confirmed failing): stopStream() calls this adapter's
-            // own disconnect() before the next connect(), while scheduleReconnect()
-            // in StreamingViewModel was calling connect() again directly on the
-            // SAME RtmpClient instance after a failure/drop, with no reset in
-            // between. Calling rtmpClient.disconnect() here — Pedro's own
-            // low-level client reset, not this adapter's disconnect() — gives
-            // every connect() the same clean starting point the working manual
-            // path already had, without that function's side effects: it also
-            // clears cachedSps/cachedPps/cachedSampleRate/cachedIsStereo, which
-            // auto-reconnect must NOT lose (the encoder keeps running through a
-            // reconnect and won't emit a fresh format-change event to repopulate
-            // them — see the comment on this adapter's disconnect()). Wrapped in
-            // its own try/catch: the client may legitimately already be
-            // disconnected (e.g. after the failure that triggered this attempt),
-            // and that must not prevent the connect() that follows.
-            try { rtmpClient.disconnect() } catch (_: Exception) { }
-            rtmpClient.connect("${target.url}/${target.streamKey}")
+    override suspend fun connect(target: RtmpTarget): Result<Unit> = withContext(Dispatchers.IO) {
+        // Pedro's RtmpClient does its socket I/O synchronously on whatever
+        // thread calls connect()/disconnect() — there's no internal dispatch of
+        // its own. Reconnect attempts happen right after a network drop (e.g.
+        // airplane mode), exactly when a TCP connect to an unreachable host can
+        // block for a long time before the OS gives up. Dispatching to IO means
+        // a stuck connect() only occupies an IO-pool thread, leaving Main — and
+        // with it the reconnect timeout watchdog in
+        // StreamingViewModel.scheduleReconnect() — free to abandon this attempt
+        // and schedule the next one.
+        val generation = generationCounter.incrementAndGet()
+        val abandoned  = activeClient
+        val client     = RtmpClient(connectCheckerFor(generation))
+
+        // Publish the new generation BEFORE connecting: from here on only this
+        // client's callbacks count (see connectCheckerFor()), so anything the
+        // previous attempt reports late is ignored rather than racing this one.
+        activeGeneration = generation
+        activeClient     = client
+
+        // Dispose of whatever the previous attempt left behind — off-thread,
+        // never waited on. See disposeOffThread().
+        if (abandoned != null) disposeOffThread(abandoned)
+
+        try {
+            client.connect("${target.url}/${target.streamKey}")
             Result.success(Unit)
         } catch (e: Exception) {
-            _connectionStatus.value = StreamStatus.Error(e.message ?: "Connection failed", retryCount)
+            if (generation == activeGeneration) {
+                _connectionStatus.value =
+                    StreamStatus.Error(e.message ?: "Connection failed", retryCount)
+            }
             Result.failure(e)
         }
     }
 
-    override suspend fun disconnect() {
-        rtmpClient.disconnect()
+    override suspend fun disconnect() = withContext(Dispatchers.IO) {
+        // Invalidate the current generation first, so nothing this teardown
+        // stirs up can report back as though a connection were still live.
+        activeGeneration = generationCounter.incrementAndGet()
+        val client = activeClient
+        activeClient = null
+        // Off-thread, like every other teardown: Stop Stream must never hang
+        // because the client it is tearing down is wedged.
+        if (client != null) disposeOffThread(client)
         connected          = false
         waitingForKeyFrame = false
         retryCount         = 0
@@ -190,6 +264,28 @@ class RtmpStreamAdapter @Inject constructor(
         _connectionStatus.value = StreamStatus.Stopped
     }
 
+    override suspend fun abortStuckConnection() = withContext(Dispatchers.IO) {
+        // Abandon the stuck attempt WITHOUT calling into its client from this
+        // thread: it may be parked inside a blocking connect() right now, and
+        // reaching into it concurrently is precisely what used to wedge the
+        // publisher permanently. Bumping the generation is enough to neutralise
+        // it — its callbacks become no-ops, and the next connect() picks the
+        // instance up as `abandoned` and disposes of it off-thread there.
+        activeGeneration = generationCounter.incrementAndGet()
+        // Deliberately does NOT touch cachedSps/cachedPps/cachedSampleRate/
+        // cachedIsStereo. See this method's KDoc in StreamPublisherPort: it
+        // runs mid-retry-loop while the encoder keeps producing frames, and
+        // clearing the cache here (as the public disconnect() does, correctly,
+        // for a real stop) would silently strip every later reconnect of its
+        // video/audio decoder config for the rest of the session — even once
+        // the RTMP handshake itself starts succeeding again.
+        connected          = false
+        waitingForKeyFrame = false
+        retryCount++
+        _connectionStatus.value =
+            StreamStatus.Error("Reconnect attempt timed out — retrying.", retryCount)
+    }
+
     /**
      * Cache the H.264 SPS + PPS so they can be forwarded to the RTMP client
      * at the right moment (after [onConnectionSuccess]). If the connection is
@@ -199,9 +295,10 @@ class RtmpStreamAdapter @Inject constructor(
     override fun setVideoInfo(sps: ByteArray, pps: ByteArray) {
         cachedSps = sps
         cachedPps = pps
-        if (connected) {
+        val client = activeClient
+        if (connected && client != null) {
             try {
-                rtmpClient.setVideoInfo(ByteBuffer.wrap(sps), ByteBuffer.wrap(pps), null)
+                client.setVideoInfo(ByteBuffer.wrap(sps), ByteBuffer.wrap(pps), null)
                 waitingForKeyFrame   = true   // re-arm: next video packet must be a key frame
                 keyFrameGateArmedAtMs = System.currentTimeMillis()
             } catch (e: Exception) {
@@ -223,9 +320,10 @@ class RtmpStreamAdapter @Inject constructor(
     override fun setAudioInfo(sampleRate: Int, isStereo: Boolean) {
         cachedSampleRate = sampleRate
         cachedIsStereo   = isStereo
-        if (connected) {
+        val client = activeClient
+        if (connected && client != null) {
             try {
-                rtmpClient.setAudioInfo(sampleRate, isStereo)
+                client.setAudioInfo(sampleRate, isStereo)
             } catch (e: Exception) {
                 Log.w(TAG, "setAudioInfo() failed (${e.message}) — treating the connection as dropped", e)
                 connected = false
@@ -248,6 +346,7 @@ class RtmpStreamAdapter @Inject constructor(
 
     override fun publish(packet: EncodedPacket) {
         if (!connected) return
+        val client = activeClient ?: return
 
         // YouTube requires the very first video packet after the AVC sequence
         // header to be an IDR (key) frame. Drop delta frames until we see one —
@@ -278,9 +377,9 @@ class RtmpStreamAdapter @Inject constructor(
 
         try {
             if (packet.isVideo) {
-                rtmpClient.sendVideo(buffer, publishBufferInfo)
+                client.sendVideo(buffer, publishBufferInfo)
             } else {
-                rtmpClient.sendAudio(buffer, publishBufferInfo)
+                client.sendAudio(buffer, publishBufferInfo)
             }
         } catch (e: Exception) {
             Log.w(TAG, "publish() failed (${e.message}) — treating the connection as dropped " +

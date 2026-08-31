@@ -1393,30 +1393,38 @@ class StreamingViewModel @Inject constructor(
             // Re-arm the key-frame gate: the encoder is still running, so the next
             // IDR it produces will be the first video packet on the new connection.
             streamPublisherPort.armKeyFrameGate()
-            streamPublisherPort.connect(target)
 
-            // Same timeout watchdog startStream() arms for the very first connect
-            // (see CONNECTION_TIMEOUT_MS there) — a reconnect attempt needs one just
-            // as much. Without it, an attempt whose underlying RTMP client hangs or
-            // never calls back leaves streamStatus stuck on Connecting forever: no
-            // Error/Stopped event ever arrives on streamPublisherPort.connectionStatus,
-            // so observeConnectionStatus() never calls scheduleReconnect() again — the
-            // whole retry loop silently dies on one stuck attempt while YouTube's own
-            // ingest-side timeout still ends the broadcast a short while later. This is
-            // exactly what was reported: "Connecting to YouTube..." stays on screen and
-            // the stream never actually comes back. Forcing a disconnect + Error here
-            // after CONNECTION_TIMEOUT_MS keeps the retry loop alive instead.
+            // Start the timeout watchdog as an INDEPENDENT SIBLING coroutine,
+            // launched here before connect() is even called — not nested inside
+            // it, and not raced against it with withTimeoutOrNull (that was
+            // tried and doesn't work: connect() hops onto Dispatchers.IO, but
+            // Pedro's RtmpClient still does one blocking synchronous socket
+            // call with no suspension points of its own underneath, and
+            // cooperative coroutine cancellation/timeout can only take effect
+            // at a suspension point — a blocking call that never returns has
+            // none, so racing a timeout directly around it just waits for that
+            // call to finish on its own, however long that takes). delay() is
+            // a real suspension point, so this sibling job's timer fires
+            // reliably after CONNECTION_TIMEOUT_MS regardless of whether the
+            // connect() call below has returned yet.
             connectionTimeoutJob?.cancel()
             connectionTimeoutJob = launch {
                 delay(CONNECTION_TIMEOUT_MS)
                 if (_uiState.value.streamStatus is StreamStatus.Connecting) {
-                    streamPublisherPort.disconnect()
-                    val msg = "Reconnect attempt timed out — retrying."
-                    _uiState.update {
-                        it.copy(streamStatus = StreamStatus.Error(msg, 0), errorMessage = msg)
-                    }
+                    // Not the public disconnect() — see abortStuckConnection()'s
+                    // KDoc: that one also wipes the cached SPS/PPS/audio params,
+                    // which the encoder won't re-emit mid-stream, silently
+                    // breaking video/audio on every later reconnect attempt for
+                    // the rest of this session even once the RTMP handshake
+                    // itself starts succeeding again. abortStuckConnection()
+                    // resets the connection without losing that cache, then
+                    // reports Error so observeConnectionStatus() schedules the
+                    // next retry through the normal single path.
+                    streamPublisherPort.abortStuckConnection()
                 }
             }
+
+            streamPublisherPort.connect(target)
         }
     }
 }

@@ -8,6 +8,23 @@ import kotlinx.coroutines.flow.Flow
 interface StreamPublisherPort {
     suspend fun connect(target: RtmpTarget): Result<Unit>
     suspend fun disconnect()
+
+    /**
+     * Reset the low-level connection after a reconnect attempt has been
+     * abandoned as stuck (see the reconnect timeout watchdog in
+     * StreamingViewModel.scheduleReconnect()), then report [StreamStatus.Error]
+     * so the retry loop schedules another attempt.
+     *
+     * Deliberately distinct from [disconnect]: that call also clears the
+     * cached SPS/PPS/audio parameters, which is correct for a genuine manual
+     * stop but wrong here — the encoder keeps running through an automatic
+     * reconnect and will not emit a fresh format-change event to repopulate
+     * them, so clearing them here would leave every later reconnect attempt
+     * silently missing its decoder config even after the RTMP handshake
+     * itself succeeds.
+     */
+    suspend fun abortStuckConnection()
+
     fun publish(packet: EncodedPacket)
 
     /**
