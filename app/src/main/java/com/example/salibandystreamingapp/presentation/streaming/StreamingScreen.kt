@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.filled.PlayArrow as PlayIcon
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import com.example.salibandystreamingapp.domain.model.Period
@@ -77,6 +79,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.core.content.ContextCompat
@@ -88,6 +91,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -190,6 +194,16 @@ fun StreamingScreen(
         }
     }
 
+    // ── Block navigating away while streaming is active ─────────────────────
+    // Leaving this screen mid-stream (system back gesture/button, or the
+    // in-app back arrow below) was killing the RTMP connection, and coming
+    // back to this screen afterwards did not reconnect it. Require the
+    // stream to be stopped first: intercept back and surface the same Stop
+    // Stream confirmation the in-app Stop button uses.
+    BackHandler(enabled = isStreamingActive) {
+        showStopDialog = true
+    }
+
     LaunchedEffect(uiState.errorMessage) {
         uiState.errorMessage?.let {
             snackbarHostState.showSnackbar(it)
@@ -281,7 +295,9 @@ fun StreamingScreen(
                 .padding(horizontal = 4.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onNavigateBack) {
+            IconButton(
+                onClick = { if (isStreamingActive) showStopDialog = true else onNavigateBack() }
+            ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
             }
             Text(
@@ -404,8 +420,18 @@ fun StreamingScreen(
                         // No bottom bar to clear while picking a scorer — the
                         // panel can drop almost to the screen edge, gaining
                         // the vertical room it needs to show both rosters
-                        // without scrolling.
-                        bottom = if (uiState.goalTrackerExpanded) 12.dp else 140.dp
+                        // without scrolling. When collapsed, clear the
+                        // stream-controls column (Layer 6): it grows an
+                        // extra row for the ad name cycle chip whenever more
+                        // than one ad is configured, so give the goal chip
+                        // more headroom in that case to avoid overlapping it.
+                        bottom = if (uiState.goalTrackerExpanded) {
+                            12.dp
+                        } else if (uiState.availableAds.size > 1) {
+                            190.dp
+                        } else {
+                            140.dp
+                        }
                     )
             )
         }
@@ -1086,24 +1112,54 @@ private fun DraggableScoreboardOverlay(
 ) {
     val density = LocalDensity.current
 
-    val overlayWidthPx  = with(density) { 220.dp.toPx() }
-    val overlayHeightPx = with(density) { 52.dp.toPx() }
+    // Starting estimate only, used before the chip's first layout pass.
+    // Width matches SCOREBOARD_CHIP_WIDTH, which both chip states now render
+    // at (collapsing/expanding only changes height, never width/position).
+    val collapsedWidthPx  = with(density) { SCOREBOARD_CHIP_WIDTH.toPx() }
+    val collapsedHeightPx = with(density) { 52.dp.toPx() }
 
-    val defaultX = (containerWidthPx - overlayWidthPx) / 2f
+    val defaultX = (containerWidthPx - collapsedWidthPx) / 2f
     val defaultY = with(density) { 4.dp.toPx() }
 
     var position by remember { mutableStateOf(Offset(defaultX, defaultY)) }
 
+    // Real rendered size of the chip, updated by onGloballyPositioned below.
+    // Both the drag clamp and the position itself are kept within this, so
+    // the chip — and its close (×) button — can never be pushed off-screen.
+    // Previously the clamp used the ~220dp collapsed-chip estimate even for
+    // the (wider) expanded chip, so dragging the collapsed pill toward the
+    // middle/right of the screen and then expanding it could run the right
+    // edge, close button included, off the edge of the screen.
+    var chipWidthPx  by remember { mutableFloatStateOf(collapsedWidthPx) }
+    var chipHeightPx by remember { mutableFloatStateOf(collapsedHeightPx) }
+
+    fun clampToScreen(pos: Offset): Offset = Offset(
+        x = pos.x.coerceIn(0f, (containerWidthPx - chipWidthPx).coerceAtLeast(0f)),
+        y = pos.y.coerceIn(0f, (containerHeightPx - chipHeightPx).coerceAtLeast(0f))
+    )
+
+    // Re-clamp whenever the measured size changes (e.g. expanding/collapsing,
+    // or a team name changing the chip's width) so a chip already sitting
+    // near an edge doesn't get left hanging off-screen once it grows.
+    LaunchedEffect(chipWidthPx, chipHeightPx, containerWidthPx, containerHeightPx) {
+        val clamped = clampToScreen(position)
+        if (clamped != position) {
+            position = clamped
+            onPositionChanged(clamped.x / containerWidthPx, clamped.y / containerHeightPx)
+        }
+    }
+
     Box(
         modifier = Modifier
             .offset { IntOffset(position.x.roundToInt(), position.y.roundToInt()) }
+            .onGloballyPositioned { coordinates ->
+                chipWidthPx  = coordinates.size.width.toFloat()
+                chipHeightPx = coordinates.size.height.toFloat()
+            }
             .pointerInput(Unit) {
                 detectDragGestures { change, dragAmount ->
                     change.consume()
-                    val newPos = Offset(
-                        x = (position.x + dragAmount.x).coerceIn(0f, containerWidthPx - overlayWidthPx),
-                        y = (position.y + dragAmount.y).coerceIn(0f, containerHeightPx - overlayHeightPx)
-                    )
+                    val newPos = clampToScreen(Offset(position.x + dragAmount.x, position.y + dragAmount.y))
                     position = newPos
                     // Notify the GL compositor so the stream scoreboard follows the drag.
                     onPositionChanged(
@@ -1155,6 +1211,15 @@ private fun DraggableScoreboardOverlay(
     }
 }
 
+// Both the collapsed and expanded scoreboard chip render at this same fixed
+// width. Opening/closing the chip should only change its height (more rows
+// of controls) — not its width, which previously shifted the whole chip
+// sideways (and, combined with the on-screen clamp, snapped it toward the
+// top-left) the moment it was expanded. Wide enough for the widest row in
+// either state (the manual score +/- row is 220dp on its own, plus the 20dp
+// of column padding around it).
+private val SCOREBOARD_CHIP_WIDTH = 300.dp
+
 // ── Collapsed scoreboard chip ─────────────────────────────────────────────────
 //
 // Shows: HOME  N – N  AWAY  |  Erä X  MM:SS
@@ -1175,6 +1240,7 @@ private fun ScoreboardChip(
 ) {
     Row(
         modifier = modifier
+            .width(SCOREBOARD_CHIP_WIDTH)
             .background(bgColor, RoundedCornerShape(6.dp))
             .clickable { onClick() }
             .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -1182,9 +1248,9 @@ private fun ScoreboardChip(
         verticalAlignment = Alignment.CenterVertically
     ) {
         TeamLogo(url = homeLogoUrl, description = homeShort)
-        Text(homeShort, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Text(homeShort, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text("${score.homeGoals} – ${score.awayGoals}", color = textColor, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-        Text(awayShort, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Text(awayShort, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         TeamLogo(url = awayLogoUrl, description = awayShort)
 
         if (roundDisplayVisible || clockVisible) {
@@ -1207,6 +1273,57 @@ private fun ScoreboardChip(
                 )
             }
         }
+
+        // Persistent chevron — makes it visually obvious the whole pill is
+        // tappable to open the score/team editor, instead of the operator
+        // having to guess and hunt for a tap target.
+        Icon(
+            Icons.Default.KeyboardArrowDown,
+            contentDescription = null,
+            tint = textColor.copy(alpha = 0.6f),
+            modifier = Modifier.size(16.dp)
+        )
+    }
+}
+
+// ── Team short-name + edit-icon tap target ────────────────────────────────────
+//
+// A visible pill (name + pencil) rather than a bare 20dp icon button, so it's
+// both easier to spot and easier to hit — this is what "Muokkaa <team>" opens.
+// Kept as its own click target, separate from the row it sits in, so a
+// slightly-missed tap lands on empty row space (does nothing) rather than
+// on some other action.
+
+@Composable
+private fun TeamNameEditTarget(
+    shortName: String,
+    textColor: Color,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(textColor.copy(alpha = 0.14f))
+            .clickable(onClickLabel = contentDescription) { onClick() }
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            shortName,
+            color      = textColor,
+            fontSize   = 13.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines   = 1,
+            overflow   = TextOverflow.Ellipsis
+        )
+        Icon(
+            Icons.Default.Edit,
+            contentDescription = null,
+            tint = textColor.copy(alpha = 0.75f),
+            modifier = Modifier.size(13.dp)
+        )
     }
 }
 
@@ -1327,47 +1444,55 @@ private fun ExpandedScoreboardChip(
 
     Column(
         modifier = modifier
+            .width(SCOREBOARD_CHIP_WIDTH)
             .background(bgColor, RoundedCornerShape(6.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // Row 1 — score display (tap anywhere here to collapse)
+        // Row 1 — score display, team-name editors, and an explicit close
+        // button. This used to close the whole board on a tap ANYWHERE in the
+        // row, which meant a slightly-missed tap on the away-team edit icon
+        // (squeezed between the score and the away name) closed the board
+        // instead of opening the editor — home worked because it sits in
+        // more open space near the logo. Closing now has its own clearly
+        // sized button instead of being the fallback for every stray tap.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { onCollapse() }
                 .padding(bottom = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             TeamLogo(url = homeLogoUrl, description = homeShort)
-            Text(homeShort, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-            IconButton(onClick = onEditHome, modifier = Modifier.size(20.dp)) {
-                Icon(
-                    Icons.Default.Edit,
-                    contentDescription = "Muokkaa kotijoukkuetta",
-                    tint = textColor.copy(alpha = 0.6f),
-                    modifier = Modifier.size(13.dp)
-                )
-            }
-            Text("${score.homeGoals} – ${score.awayGoals}", color = textColor, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            IconButton(onClick = onEditAway, modifier = Modifier.size(20.dp)) {
-                Icon(
-                    Icons.Default.Edit,
-                    contentDescription = "Muokkaa vierasjoukkuetta",
-                    tint = textColor.copy(alpha = 0.6f),
-                    modifier = Modifier.size(13.dp)
-                )
-            }
-            Text(awayShort, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            TeamNameEditTarget(
+                shortName          = homeShort,
+                textColor          = textColor,
+                contentDescription = "Muokkaa kotijoukkuetta",
+                onClick            = onEditHome,
+            )
+            Text(
+                "${score.homeGoals} – ${score.awayGoals}",
+                color      = textColor,
+                fontSize   = 20.sp,
+                fontWeight = FontWeight.Bold,
+                modifier   = Modifier.padding(horizontal = 2.dp)
+            )
+            TeamNameEditTarget(
+                shortName          = awayShort,
+                textColor          = textColor,
+                contentDescription = "Muokkaa vierasjoukkuetta",
+                onClick            = onEditAway,
+            )
             TeamLogo(url = awayLogoUrl, description = awayShort)
             Spacer(Modifier.weight(1f))
-            Icon(
-                Icons.Default.Close,
-                contentDescription = "Sulje",
-                tint = textColor.copy(alpha = 0.5f),
-                modifier = Modifier.size(14.dp)
-            )
+            IconButton(onClick = onCollapse, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = "Pienennä tulostaulu",
+                    tint = textColor.copy(alpha = 0.7f),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
 
         // Row 2 — score adjust controls (manual mode only)
