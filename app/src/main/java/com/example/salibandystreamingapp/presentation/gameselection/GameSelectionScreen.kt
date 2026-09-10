@@ -1,5 +1,9 @@
 package com.example.salibandystreamingapp.presentation.gameselection
 
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
@@ -51,6 +56,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -58,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.example.salibandystreamingapp.domain.model.Game
 import com.example.salibandystreamingapp.domain.model.SavedTeam
+import com.example.salibandystreamingapp.presentation.common.ColorSwatchPicker
 import com.example.salibandystreamingapp.domain.model.TeamId
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -74,6 +81,8 @@ fun GameSelectionScreen(
     val torneopalEnabled  by viewModel.torneopalEnabled.collectAsState()
     val savedHomeLogoUrl  by viewModel.savedHomeLogoUrl.collectAsState()
     val savedAwayLogoUrl  by viewModel.savedAwayLogoUrl.collectAsState()
+    val savedHomeBgColor  by viewModel.savedHomeBgColor.collectAsState()
+    val savedAwayBgColor  by viewModel.savedAwayBgColor.collectAsState()
     val savedHomeRoster   by viewModel.savedHomeRosterCsv.collectAsState()
     val savedAwayRoster   by viewModel.savedAwayRosterCsv.collectAsState()
     val savedTeams        by viewModel.savedTeams.collectAsState()
@@ -112,17 +121,21 @@ fun GameSelectionScreen(
                     ManualGameEntry(
                         savedHomeLogoUrl   = savedHomeLogoUrl,
                         savedAwayLogoUrl   = savedAwayLogoUrl,
+                        savedHomeBgColor   = savedHomeBgColor,
+                        savedAwayBgColor   = savedAwayBgColor,
                         savedHomeRosterCsv = savedHomeRoster,
                         savedAwayRosterCsv = savedAwayRoster,
                         savedTeams         = savedTeams,
-                        onSaveTeam         = { id, name, shortName, logo, roster ->
-                            viewModel.saveTeam(id, name, shortName, logo, roster)
+                        onSaveTeam         = { id, name, shortName, logo, roster, bgColor ->
+                            viewModel.saveTeam(id, name, shortName, logo, roster, bgColor)
                         },
                         onDeleteTeam       = { viewModel.deleteTeam(it) },
-                        onStart = { homeName, awayName, homeLogoUrl, awayLogoUrl, homeCsv, awayCsv ->
+                        onStart = { homeName, awayName, homeLogoUrl, awayLogoUrl, homeBgColor, awayBgColor, homeCsv, awayCsv ->
                             viewModel.saveRosters(homeCsv, awayCsv)
                             onGameSelected(
-                                viewModel.createManualGame(homeName, awayName, homeLogoUrl, awayLogoUrl)
+                                viewModel.createManualGame(
+                                    homeName, awayName, homeLogoUrl, awayLogoUrl, homeBgColor, awayBgColor
+                                )
                             )
                         }
                     )
@@ -292,13 +305,16 @@ private fun TeamPickerDropdown(
 private fun ManualGameEntry(
     savedHomeLogoUrl: String,
     savedAwayLogoUrl: String,
+    savedHomeBgColor: String,
+    savedAwayBgColor: String,
     savedHomeRosterCsv: String,
     savedAwayRosterCsv: String,
     savedTeams: List<SavedTeam>,
-    onSaveTeam: (id: String?, name: String, shortName: String, logo: String, roster: String) -> Unit,
+    onSaveTeam: (id: String?, name: String, shortName: String, logo: String, roster: String, bgColor: String) -> Unit,
     onDeleteTeam: (id: String) -> Unit,
     onStart: (homeName: String, awayName: String,
               homeLogoUrl: String, awayLogoUrl: String,
+              homeBgColor: String, awayBgColor: String,
               homeCsv: String, awayCsv: String) -> Unit
 ) {
     // Per-team IDs — set when a saved team is selected so Save overwrites that entry.
@@ -309,14 +325,45 @@ private fun ManualGameEntry(
     var awayName        by rememberSaveable { mutableStateOf("") }
     var homeLogoUrl     by rememberSaveable { mutableStateOf("") }
     var awayLogoUrl     by rememberSaveable { mutableStateOf("") }
+    var homeBgColor      by rememberSaveable { mutableStateOf("") }
+    var awayBgColor      by rememberSaveable { mutableStateOf("") }
     var homeRosterLocal by rememberSaveable { mutableStateOf("") }
     var awayRosterLocal by rememberSaveable { mutableStateOf("") }
 
     // Pre-fill from DataStore once each value loads (only if user hasn't typed anything yet)
     LaunchedEffect(savedHomeLogoUrl)   { if (homeLogoUrl.isBlank()     && savedHomeLogoUrl.isNotBlank())   homeLogoUrl     = savedHomeLogoUrl }
     LaunchedEffect(savedAwayLogoUrl)   { if (awayLogoUrl.isBlank()     && savedAwayLogoUrl.isNotBlank())   awayLogoUrl     = savedAwayLogoUrl }
+    LaunchedEffect(savedHomeBgColor)   { if (homeBgColor.isBlank()      && savedHomeBgColor.isNotBlank())   homeBgColor     = savedHomeBgColor }
+    LaunchedEffect(savedAwayBgColor)   { if (awayBgColor.isBlank()      && savedAwayBgColor.isNotBlank())   awayBgColor     = savedAwayBgColor }
     LaunchedEffect(savedHomeRosterCsv) { if (homeRosterLocal.isBlank() && savedHomeRosterCsv.isNotBlank()) homeRosterLocal = savedHomeRosterCsv }
     LaunchedEffect(savedAwayRosterCsv) { if (awayRosterLocal.isBlank() && savedAwayRosterCsv.isNotBlank()) awayRosterLocal = savedAwayRosterCsv }
+
+    val context = LocalContext.current
+
+    val homeLogoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {}
+            homeLogoUrl = uri.toString()
+        }
+    }
+    val awayLogoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {}
+            awayLogoUrl = uri.toString()
+        }
+    }
 
     Card(
         modifier  = Modifier.fillMaxWidth(),
@@ -345,6 +392,7 @@ private fun ManualGameEntry(
                     homeName        = team.name
                     homeLogoUrl     = team.logoUri
                     homeRosterLocal = team.rosterCsv
+                    homeBgColor     = team.bgColorHex
                 },
                 onDelete   = { onDeleteTeam(it.id) }
             )
@@ -356,12 +404,26 @@ private fun ManualGameEntry(
                 singleLine    = true,
                 modifier      = Modifier.fillMaxWidth()
             )
-            OutlinedTextField(
-                value         = homeLogoUrl,
-                onValueChange = { homeLogoUrl = it },
-                label         = { Text("Logo URL (valinnainen)") },
-                singleLine    = true,
-                modifier      = Modifier.fillMaxWidth()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                OutlinedTextField(
+                    value         = homeLogoUrl,
+                    onValueChange = { homeLogoUrl = it },
+                    label         = { Text("Logo URL (valinnainen)") },
+                    singleLine    = true,
+                    modifier      = Modifier.weight(1f)
+                )
+                IconButton(onClick = { homeLogoPicker.launch(arrayOf("image/*")) }) {
+                    Icon(Icons.Filled.AddPhotoAlternate, contentDescription = "Valitse logokuva puhelimesta")
+                }
+            }
+            Text("Taustaväri (logo + nimi)", style = MaterialTheme.typography.labelMedium)
+            ColorSwatchPicker(
+                selectedColorHex = homeBgColor,
+                onColorSelected  = { homeBgColor = it }
             )
             OutlinedTextField(
                 value           = homeRosterLocal,
@@ -378,7 +440,7 @@ private fun ManualGameEntry(
             if (homeName.isNotBlank()) {
                 OutlinedButton(
                     onClick  = {
-                        onSaveTeam(homeTeamId, homeName, homeName.take(4), homeLogoUrl, homeRosterLocal)
+                        onSaveTeam(homeTeamId, homeName, homeName.take(4), homeLogoUrl, homeRosterLocal, homeBgColor)
                         homeTeamId = homeTeamId ?: homeName // stable id after first save
                     },
                     modifier = Modifier.fillMaxWidth()
@@ -400,6 +462,7 @@ private fun ManualGameEntry(
                     awayName        = team.name
                     awayLogoUrl     = team.logoUri
                     awayRosterLocal = team.rosterCsv
+                    awayBgColor     = team.bgColorHex
                 },
                 onDelete   = { onDeleteTeam(it.id) }
             )
@@ -411,12 +474,26 @@ private fun ManualGameEntry(
                 singleLine    = true,
                 modifier      = Modifier.fillMaxWidth()
             )
-            OutlinedTextField(
-                value         = awayLogoUrl,
-                onValueChange = { awayLogoUrl = it },
-                label         = { Text("Logo URL (valinnainen)") },
-                singleLine    = true,
-                modifier      = Modifier.fillMaxWidth()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                OutlinedTextField(
+                    value         = awayLogoUrl,
+                    onValueChange = { awayLogoUrl = it },
+                    label         = { Text("Logo URL (valinnainen)") },
+                    singleLine    = true,
+                    modifier      = Modifier.weight(1f)
+                )
+                IconButton(onClick = { awayLogoPicker.launch(arrayOf("image/*")) }) {
+                    Icon(Icons.Filled.AddPhotoAlternate, contentDescription = "Valitse logokuva puhelimesta")
+                }
+            }
+            Text("Taustaväri (logo + nimi)", style = MaterialTheme.typography.labelMedium)
+            ColorSwatchPicker(
+                selectedColorHex = awayBgColor,
+                onColorSelected  = { awayBgColor = it }
             )
             OutlinedTextField(
                 value           = awayRosterLocal,
@@ -433,7 +510,7 @@ private fun ManualGameEntry(
             if (awayName.isNotBlank()) {
                 OutlinedButton(
                     onClick  = {
-                        onSaveTeam(awayTeamId, awayName, awayName.take(4), awayLogoUrl, awayRosterLocal)
+                        onSaveTeam(awayTeamId, awayName, awayName.take(4), awayLogoUrl, awayRosterLocal, awayBgColor)
                         awayTeamId = awayTeamId ?: awayName
                     },
                     modifier = Modifier.fillMaxWidth()
@@ -447,6 +524,7 @@ private fun ManualGameEntry(
                     onStart(
                         homeName.trim(), awayName.trim(),
                         homeLogoUrl.trim(), awayLogoUrl.trim(),
+                        homeBgColor.trim(), awayBgColor.trim(),
                         homeRosterLocal, awayRosterLocal
                     )
                 },

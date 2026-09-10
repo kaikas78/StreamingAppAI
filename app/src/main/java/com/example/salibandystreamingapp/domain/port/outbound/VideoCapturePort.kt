@@ -1,6 +1,8 @@
 package com.example.salibandystreamingapp.domain.port.outbound
 
 import android.view.Surface
+import com.example.salibandystreamingapp.domain.model.CameraOption
+import com.example.salibandystreamingapp.domain.model.CameraSource
 import com.example.salibandystreamingapp.domain.model.VideoFrame
 import com.example.salibandystreamingapp.domain.model.VideoResolution
 import kotlinx.coroutines.flow.Flow
@@ -47,4 +49,22 @@ interface VideoCapturePort {
      * No-op if no capture session is currently open.
      */
     fun setZoomRatio(ratio: Float)
+
+    /**
+     * Cameras Camera2 currently reports as available on this device — the
+     * built-in back/front camera(s) plus any external (USB/UVC) camera that
+     * is plugged in right now. Not observed as a stream: call again after a
+     * camera is connected/disconnected (e.g. when a settings screen becomes
+     * visible again) to get a fresh list.
+     */
+    fun getAvailableCameras(): List<CameraOption>
+
+    /**
+     * Which camera [startPreview] should use going forward. Takes effect the
+     * next time the camera is (re)opened — it does not hot-swap a camera
+     * that's already open. [CameraSource.AUTO] (the default) prefers a
+     * currently-connected external camera and falls back to the built-in
+     * back camera when none is connected.
+     */
+    fun setCameraSource(source: CameraSource)
 }

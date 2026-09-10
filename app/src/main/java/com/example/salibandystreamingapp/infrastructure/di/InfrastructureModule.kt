@@ -25,6 +25,7 @@ import com.example.salibandystreamingapp.infrastructure.storage.RoomAssetAdapter
 import com.example.salibandystreamingapp.infrastructure.storage.db.AdvertisementDao
 import com.example.salibandystreamingapp.infrastructure.storage.db.AppDatabase
 import com.example.salibandystreamingapp.infrastructure.storage.db.SavedTeamDao
+import com.example.salibandystreamingapp.infrastructure.storage.db.SavedStreamKeyDao
 import com.example.salibandystreamingapp.infrastructure.streaming.MediaMuxerReplayStorage
 import com.example.salibandystreamingapp.infrastructure.streaming.RtmpStreamAdapter
 import com.example.salibandystreamingapp.infrastructure.torneopal.TorneopalApiAdapter
@@ -56,6 +57,9 @@ object InfrastructureModule {
 
     @Provides
     fun provideSavedTeamDao(db: AppDatabase): SavedTeamDao = db.savedTeamDao()
+
+    @Provides
+    fun provideSavedStreamKeyDao(db: AppDatabase): SavedStreamKeyDao = db.savedStreamKeyDao()
 
     @Provides
     @Singleton

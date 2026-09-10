@@ -1,5 +1,6 @@
 package com.example.salibandystreamingapp.domain.port.outbound
 
+import com.example.salibandystreamingapp.domain.model.CameraSource
 import com.example.salibandystreamingapp.domain.model.OverlayConfig
 
 interface ConfigurationPort {
@@ -17,6 +18,14 @@ interface ConfigurationPort {
     suspend fun saveHomeTeamLogoUrl(url: String)
     suspend fun getAwayTeamLogoUrl(): String
     suspend fun saveAwayTeamLogoUrl(url: String)
+    /** ARGB hex color, e.g. "#CC1976D2". Blank = use the default scoreboard background. */
+    suspend fun getHomeTeamBgColor(): String
+    suspend fun saveHomeTeamBgColor(color: String)
+    suspend fun getAwayTeamBgColor(): String
+    suspend fun saveAwayTeamBgColor(color: String)
+    /** Background color for the score number + period/clock section. Blank = default. */
+    suspend fun getScoreClockBgColor(): String
+    suspend fun saveScoreClockBgColor(color: String)
     /** Hex color string, e.g. "#CC000000". Default: semi-transparent black. */
     suspend fun getScoreboardBgColor(): String
     suspend fun saveScoreboardBgColor(color: String)
@@ -86,4 +95,13 @@ interface ConfigurationPort {
     suspend fun saveYouTubeRefreshToken(token: String)
     /** Clear both tokens (disconnect). */
     suspend fun clearYouTubeTokens()
+
+    // ── Camera ───────────────────────────────────────────────────────────
+    /**
+     * Which camera to prefer for streaming — built-in back/front, or an
+     * external USB/UVC camera. Default: [CameraSource.AUTO] (use an external
+     * camera if one is connected, otherwise the back camera).
+     */
+    suspend fun getCameraSource(): CameraSource
+    suspend fun setCameraSource(source: CameraSource)
 }

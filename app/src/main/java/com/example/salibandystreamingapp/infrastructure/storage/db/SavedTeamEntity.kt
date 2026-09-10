@@ -9,5 +9,6 @@ data class SavedTeamEntity(
     val name: String,
     val shortName: String,
     val logoUri: String,
-    val rosterCsv: String
+    val rosterCsv: String,
+    val bgColorHex: String = ""
 )

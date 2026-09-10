@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.example.salibandystreamingapp.domain.model.CameraSource
 import com.example.salibandystreamingapp.domain.model.OverlayConfig
 import com.example.salibandystreamingapp.domain.model.OverlayPosition
 import com.example.salibandystreamingapp.domain.port.outbound.ConfigurationPort
@@ -27,6 +28,9 @@ class DataStoreConfigAdapter @Inject constructor(
         // Scoreboard appearance
         val HOME_LOGO_URL           = stringPreferencesKey("home_logo_url")
         val AWAY_LOGO_URL           = stringPreferencesKey("away_logo_url")
+        val HOME_TEAM_BG_COLOR       = stringPreferencesKey("home_team_bg_color")
+        val AWAY_TEAM_BG_COLOR       = stringPreferencesKey("away_team_bg_color")
+        val SCORE_CLOCK_BG_COLOR     = stringPreferencesKey("score_clock_bg_color")
         val SCOREBOARD_BG_COLOR     = stringPreferencesKey("scoreboard_bg_color")
         val SCOREBOARD_TEXT_COLOR   = stringPreferencesKey("scoreboard_text_color")
         // Goal notification banner
@@ -49,6 +53,8 @@ class DataStoreConfigAdapter @Inject constructor(
         val YOUTUBE_ACCESS_TOKEN      = stringPreferencesKey("youtube_access_token")
         val YOUTUBE_REFRESH_TOKEN     = stringPreferencesKey("youtube_refresh_token")
         val YOUTUBE_BROADCAST_ID      = stringPreferencesKey("youtube_broadcast_id")
+        // Camera
+        val CAMERA_SOURCE             = stringPreferencesKey("camera_source")
     }
 
     override suspend fun getDefaultOverlayConfig(): OverlayConfig {
@@ -108,6 +114,27 @@ class DataStoreConfigAdapter @Inject constructor(
 
     override suspend fun saveAwayTeamLogoUrl(url: String) {
         dataStore.edit { prefs -> prefs[Keys.AWAY_LOGO_URL] = url }
+    }
+
+    override suspend fun getHomeTeamBgColor(): String =
+        dataStore.data.first()[Keys.HOME_TEAM_BG_COLOR] ?: ""
+
+    override suspend fun saveHomeTeamBgColor(color: String) {
+        dataStore.edit { prefs -> prefs[Keys.HOME_TEAM_BG_COLOR] = color }
+    }
+
+    override suspend fun getAwayTeamBgColor(): String =
+        dataStore.data.first()[Keys.AWAY_TEAM_BG_COLOR] ?: ""
+
+    override suspend fun saveAwayTeamBgColor(color: String) {
+        dataStore.edit { prefs -> prefs[Keys.AWAY_TEAM_BG_COLOR] = color }
+    }
+
+    override suspend fun getScoreClockBgColor(): String =
+        dataStore.data.first()[Keys.SCORE_CLOCK_BG_COLOR] ?: ""
+
+    override suspend fun saveScoreClockBgColor(color: String) {
+        dataStore.edit { prefs -> prefs[Keys.SCORE_CLOCK_BG_COLOR] = color }
     }
 
     override suspend fun getScoreboardBgColor(): String =
@@ -242,5 +269,16 @@ class DataStoreConfigAdapter @Inject constructor(
 
     override suspend fun saveYouTubeBroadcastId(id: String) {
         dataStore.edit { prefs -> prefs[Keys.YOUTUBE_BROADCAST_ID] = id }
+    }
+
+    // ── Camera ───────────────────────────────────────────────────────────
+
+    override suspend fun getCameraSource(): CameraSource =
+        dataStore.data.first()[Keys.CAMERA_SOURCE]
+            ?.let { runCatching { CameraSource.valueOf(it) }.getOrNull() }
+            ?: CameraSource.AUTO
+
+    override suspend fun setCameraSource(source: CameraSource) {
+        dataStore.edit { prefs -> prefs[Keys.CAMERA_SOURCE] = source.name }
     }
 }

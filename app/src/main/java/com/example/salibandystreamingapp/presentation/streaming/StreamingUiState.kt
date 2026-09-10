@@ -33,6 +33,8 @@ data class StreamingUiState(
     val awayTeamLogoUrl: String = "",
     val scoreboardBgColor: String = "#CC000000",
     val scoreboardTextColor: String = "#FFFFFFFF",
+    /** Background color for the score number + period/clock zone. Blank = use scoreboardBgColor. */
+    val scoreClockBgColor: String = "",
     // ── Advertisement overlay ─────────────────────────────────────────────
     val availableAds: List<Advertisement> = emptyList(),
     val selectedAd: Advertisement? = null,

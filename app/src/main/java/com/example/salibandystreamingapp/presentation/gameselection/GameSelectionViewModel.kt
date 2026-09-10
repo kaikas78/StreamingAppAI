@@ -54,6 +54,13 @@ class GameSelectionViewModel @Inject constructor(
     private val _savedAwayLogoUrl = MutableStateFlow("")
     val savedAwayLogoUrl: StateFlow<String> = _savedAwayLogoUrl.asStateFlow()
 
+    /** Pre-loaded default team background colors — pre-fill the color pickers on the start page. */
+    private val _savedHomeBgColor = MutableStateFlow("")
+    val savedHomeBgColor: StateFlow<String> = _savedHomeBgColor.asStateFlow()
+
+    private val _savedAwayBgColor = MutableStateFlow("")
+    val savedAwayBgColor: StateFlow<String> = _savedAwayBgColor.asStateFlow()
+
     /** Pre-loaded roster CSVs — pre-fill the roster fields on the start page. */
     private val _savedHomeRosterCsv = MutableStateFlow("")
     val savedHomeRosterCsv: StateFlow<String> = _savedHomeRosterCsv.asStateFlow()
@@ -77,11 +84,12 @@ class GameSelectionViewModel @Inject constructor(
         .map { list ->
             list.map { e ->
                 SavedTeam(
-                    id        = e.id,
-                    name      = e.name,
-                    shortName = e.shortName,
-                    logoUri   = e.logoUri,
-                    rosterCsv = e.rosterCsv
+                    id         = e.id,
+                    name       = e.name,
+                    shortName  = e.shortName,
+                    logoUri    = e.logoUri,
+                    rosterCsv  = e.rosterCsv,
+                    bgColorHex = e.bgColorHex
                 )
             }
         }
@@ -94,6 +102,8 @@ class GameSelectionViewModel @Inject constructor(
             _torneopalEnabled.value    = configurationPort.isTorneopalEnabled()
             _savedHomeLogoUrl.value    = configurationPort.getHomeTeamLogoUrl()
             _savedAwayLogoUrl.value    = configurationPort.getAwayTeamLogoUrl()
+            _savedHomeBgColor.value    = configurationPort.getHomeTeamBgColor()
+            _savedAwayBgColor.value    = configurationPort.getAwayTeamBgColor()
             _savedHomeRosterCsv.value  = configurationPort.getHomeTeamRosterCsv()
             _savedAwayRosterCsv.value  = configurationPort.getAwayTeamRosterCsv()
             _uiState.value = GameSelectionUiState.Loading
@@ -148,16 +158,18 @@ class GameSelectionViewModel @Inject constructor(
         name: String,
         shortName: String,
         logoUri: String,
-        rosterCsv: String
+        rosterCsv: String,
+        bgColorHex: String = ""
     ) {
         viewModelScope.launch {
             savedTeamDao.upsert(
                 SavedTeamEntity(
-                    id        = id ?: UUID.randomUUID().toString(),
-                    name      = name.trim(),
-                    shortName = shortName.trim().ifBlank { name.trim().take(4) },
-                    logoUri   = logoUri.trim(),
-                    rosterCsv = rosterCsv
+                    id         = id ?: UUID.randomUUID().toString(),
+                    name       = name.trim(),
+                    shortName  = shortName.trim().ifBlank { name.trim().take(4) },
+                    logoUri    = logoUri.trim(),
+                    rosterCsv  = rosterCsv,
+                    bgColorHex = bgColorHex.trim()
                 )
             )
         }
@@ -177,19 +189,23 @@ class GameSelectionViewModel @Inject constructor(
         awayName: String,
         homeLogoUrl: String,
         awayLogoUrl: String,
+        homeBgColor: String = "",
+        awayBgColor: String = "",
     ): Game = Game(
         id             = GameId(UUID.randomUUID().toString()),
         homeTeam       = Team(
-            id        = TeamId(""),
-            name      = homeName,
-            shortName = homeName,
-            logoUri   = homeLogoUrl.ifBlank { null },
+            id         = TeamId(""),
+            name       = homeName,
+            shortName  = homeName,
+            logoUri    = homeLogoUrl.ifBlank { null },
+            bgColorHex = homeBgColor.ifBlank { null },
         ),
         awayTeam       = Team(
-            id        = TeamId(""),
-            name      = awayName,
-            shortName = awayName,
-            logoUri   = awayLogoUrl.ifBlank { null },
+            id         = TeamId(""),
+            name       = awayName,
+            shortName  = awayName,
+            logoUri    = awayLogoUrl.ifBlank { null },
+            bgColorHex = awayBgColor.ifBlank { null },
         ),
         scheduledStart = System.currentTimeMillis(),
         venue          = "",

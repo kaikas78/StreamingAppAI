@@ -197,10 +197,45 @@ class StreamingViewModel @Inject constructor(
     fun setGame(game: Game) {
         viewModelScope.launch {
             val torneopalEnabled        = configurationPort.isTorneopalEnabled()
-            val homeLogoUrl             = configurationPort.getHomeTeamLogoUrl()
-            val awayLogoUrl             = configurationPort.getAwayTeamLogoUrl()
+            // Prefer the logo that was actually picked/fetched for THIS game
+            // (game.homeTeam.logoUri / awayTeam.logoUri — set on the game
+            // setup screen, or from the Torneopal API). The configurationPort
+            // value is a separate, independently-persisted "last used" logo
+            // URL that only changes via the Settings screen or the in-game
+            // "pick a saved team" editor, so it was going stale/blank across
+            // different games and silently overriding — i.e. hiding — the
+            // logo that belongs to the team actually selected for this game.
+            // It's kept only as a fallback for a game with no logo of its own.
+            val homeLogoUrl             = game.homeTeam.logoUri?.takeIf { it.isNotBlank() }
+                ?: configurationPort.getHomeTeamLogoUrl()
+            val awayLogoUrl             = game.awayTeam.logoUri?.takeIf { it.isNotBlank() }
+                ?: configurationPort.getAwayTeamLogoUrl()
             val scoreboardBgColor       = configurationPort.getScoreboardBgColor()
             val scoreboardTextColor     = configurationPort.getScoreboardTextColor()
+            // Same fallback pattern as the logo URLs above: prefer a color
+            // already set on this game's own team (manual setup, or a saved
+            // team picked for it); fall back to the Settings-level default
+            // otherwise. Merged into the Team objects themselves (not just a
+            // side-channel uiState field) so the stream overlay — which reads
+            // game.homeTeam/awayTeam directly — actually sees it.
+            val homeBgColorHex         = game.homeTeam.bgColorHex?.takeIf { it.isNotBlank() }
+                ?: configurationPort.getHomeTeamBgColor().ifBlank { null }
+            val awayBgColorHex         = game.awayTeam.bgColorHex?.takeIf { it.isNotBlank() }
+                ?: configurationPort.getAwayTeamBgColor().ifBlank { null }
+            val scoreClockBgColor      = configurationPort.getScoreClockBgColor()
+            // Same merge as bgColorHex above, and for the same reason: the
+            // stream overlay (pushScoreboardOverlay) reads game.homeTeam/
+            // awayTeam directly, NOT the homeTeamLogoUrl/awayTeamLogoUrl
+            // uiState fields above — those only ever fed the phone-side
+            // Compose preview. A game with no logo of its own therefore
+            // showed the resolved fallback logo on the phone but never in
+            // the actual YouTube stream. Merging the already-resolved
+            // homeLogoUrl/awayLogoUrl (own logo, else the Settings default)
+            // into the Team objects themselves fixes that for both.
+            val resolvedGame           = game.copy(
+                homeTeam = game.homeTeam.copy(logoUri = homeLogoUrl.ifBlank { null }, bgColorHex = homeBgColorHex),
+                awayTeam = game.awayTeam.copy(logoUri = awayLogoUrl.ifBlank { null }, bgColorHex = awayBgColorHex)
+            )
             val goalNotificationEnabled = configurationPort.isGoalNotificationEnabled()
             val goalBannerBgColor       = configurationPort.getGoalBannerBgColor()
             val goalBannerTextColor     = configurationPort.getGoalBannerTextColor()
@@ -216,7 +251,7 @@ class StreamingViewModel @Inject constructor(
             replayStoragePort.clearAll()
             _uiState.update {
                 it.copy(
-                    game                    = game,
+                    game                    = resolvedGame,
                     savedReplays            = emptyList(),
                     torneopalEnabled        = torneopalEnabled,
                     currentScore            = if (!torneopalEnabled) zeroScore() else null,
@@ -224,6 +259,7 @@ class StreamingViewModel @Inject constructor(
                     awayTeamLogoUrl         = awayLogoUrl,
                     scoreboardBgColor       = scoreboardBgColor,
                     scoreboardTextColor     = scoreboardTextColor,
+                    scoreClockBgColor       = scoreClockBgColor,
                     goalNotificationEnabled = goalNotificationEnabled,
                     goalBannerBgColor       = goalBannerBgColor,
                     goalBannerTextColor     = goalBannerTextColor,
@@ -243,10 +279,17 @@ class StreamingViewModel @Inject constructor(
 
     fun startCameraPreview(surface: Surface) {
         previewSurface = surface
-        // Initialise max zoom from camera hardware on first open.
-        val maxZoom = videoCapturePort.getMaxZoomRatio()
-        _uiState.update { it.copy(maxZoomRatio = maxZoom) }
-        videoCapturePort.startPreview(surface)  // single surface = preview-only
+        viewModelScope.launch {
+            // Apply the operator's camera source preference (built-in vs.
+            // external/USB) before the first open — setCameraSource() only
+            // takes effect on the next startPreview() call, so this must run
+            // before it, not after.
+            videoCapturePort.setCameraSource(configurationPort.getCameraSource())
+            // Initialise max zoom from camera hardware on first open.
+            val maxZoom = videoCapturePort.getMaxZoomRatio()
+            _uiState.update { it.copy(maxZoomRatio = maxZoom) }
+            videoCapturePort.startPreview(surface)  // single surface = preview-only
+        }
     }
 
     fun stopCameraPreview() {
@@ -448,15 +491,16 @@ class StreamingViewModel @Inject constructor(
                             if (game2 != null && score != null) {
                                 overlayRendererPort.updateScoreboard(
                                     ScoreboardState(
-                                        homeTeam            = game2.homeTeam,
-                                        awayTeam            = game2.awayTeam,
-                                        score               = score,
-                                        currentAdIndex      = 0,
-                                        ads                 = st.availableAds,
-                                        roundDisplayVisible = st.roundDisplayVisible,
-                                        clockVisible        = st.clockVisible,
-                                        bgColorHex          = st.scoreboardBgColor,
-                                        textColorHex        = st.scoreboardTextColor,
+                                        homeTeam             = game2.homeTeam,
+                                        awayTeam             = game2.awayTeam,
+                                        score                = score,
+                                        currentAdIndex       = 0,
+                                        ads                  = st.availableAds,
+                                        roundDisplayVisible  = st.roundDisplayVisible,
+                                        clockVisible         = st.clockVisible,
+                                        bgColorHex           = st.scoreboardBgColor,
+                                        textColorHex         = st.scoreboardTextColor,
+                                        scoreClockBgColorHex = st.scoreClockBgColor,
                                     )
                                 )
                             }
@@ -1079,23 +1123,30 @@ class StreamingViewModel @Inject constructor(
      * pre-stream setup screen already stores them.
      */
     fun selectStoredTeamForSide(isHome: Boolean, saved: SavedTeam) {
-        val current = _uiState.value.game ?: return
-        val roster  = parseRosterCsv(saved.rosterCsv)
-        val logoUri = saved.logoUri.ifBlank { null }
+        val current   = _uiState.value.game ?: return
+        val roster    = parseRosterCsv(saved.rosterCsv)
+        val logoUri   = saved.logoUri.ifBlank { null }
+        val bgColorHex = saved.bgColorHex.ifBlank { null }
 
         val updatedGame = if (isHome) {
-            current.copy(homeTeam = current.homeTeam.copy(name = saved.name, shortName = saved.shortName, logoUri = logoUri))
+            current.copy(homeTeam = current.homeTeam.copy(
+                name = saved.name, shortName = saved.shortName, logoUri = logoUri, bgColorHex = bgColorHex
+            ))
         } else {
-            current.copy(awayTeam = current.awayTeam.copy(name = saved.name, shortName = saved.shortName, logoUri = logoUri))
+            current.copy(awayTeam = current.awayTeam.copy(
+                name = saved.name, shortName = saved.shortName, logoUri = logoUri, bgColorHex = bgColorHex
+            ))
         }
 
         viewModelScope.launch {
             if (isHome) {
                 configurationPort.saveHomeTeamRosterCsv(saved.rosterCsv)
                 configurationPort.saveHomeTeamLogoUrl(saved.logoUri)
+                configurationPort.saveHomeTeamBgColor(saved.bgColorHex)
             } else {
                 configurationPort.saveAwayTeamRosterCsv(saved.rosterCsv)
                 configurationPort.saveAwayTeamLogoUrl(saved.logoUri)
+                configurationPort.saveAwayTeamBgColor(saved.bgColorHex)
             }
         }
 
@@ -1110,6 +1161,76 @@ class StreamingViewModel @Inject constructor(
             )
         }
         _uiState.value.currentScore?.let { score -> pushScoreboardOverlay(updatedGame, score) }
+    }
+
+    // ── Live scoreboard-zone background colors ──────────────────────────
+    // Lets the operator set/change the background color behind each team's
+    // logo+name, and separately behind the score+clock zone, without
+    // stopping the stream. Colors are persisted via [configurationPort] as
+    // the new default for this side/zone, matching how team corrections
+    // above already persist.
+
+    /**
+     * Sets (or clears, with a blank [uriString]) the home/away team's logo,
+     * picked fresh from the phone during the stream — the same operation
+     * "pick a saved team" already does as a side effect, now available on
+     * its own without swapping the whole team. Updates game.homeTeam/
+     * awayTeam.logoUri directly (what the stream overlay reads), the
+     * homeTeamLogoUrl/awayTeamLogoUrl uiState fields (what the phone
+     * preview reads), and persists it as the new default for this side,
+     * matching setTeamBgColor below.
+     */
+    fun setTeamLogo(isHome: Boolean, uriString: String) {
+        val current = _uiState.value.game ?: return
+        val resolved = uriString.ifBlank { null }
+
+        val updatedGame = if (isHome) {
+            current.copy(homeTeam = current.homeTeam.copy(logoUri = resolved))
+        } else {
+            current.copy(awayTeam = current.awayTeam.copy(logoUri = resolved))
+        }
+
+        viewModelScope.launch {
+            if (isHome) configurationPort.saveHomeTeamLogoUrl(uriString)
+            else configurationPort.saveAwayTeamLogoUrl(uriString)
+        }
+
+        _uiState.update {
+            it.copy(
+                game            = updatedGame,
+                homeTeamLogoUrl = if (isHome) uriString else it.homeTeamLogoUrl,
+                awayTeamLogoUrl = if (!isHome) uriString else it.awayTeamLogoUrl,
+            )
+        }
+        _uiState.value.currentScore?.let { score -> pushScoreboardOverlay(updatedGame, score) }
+    }
+
+    /** Sets (or clears, with a blank [colorHex]) the home/away team's own scoreboard background color. */
+    fun setTeamBgColor(isHome: Boolean, colorHex: String) {
+        val current = _uiState.value.game ?: return
+        val resolved = colorHex.ifBlank { null }
+
+        val updatedGame = if (isHome) {
+            current.copy(homeTeam = current.homeTeam.copy(bgColorHex = resolved))
+        } else {
+            current.copy(awayTeam = current.awayTeam.copy(bgColorHex = resolved))
+        }
+
+        viewModelScope.launch {
+            if (isHome) configurationPort.saveHomeTeamBgColor(colorHex)
+            else configurationPort.saveAwayTeamBgColor(colorHex)
+        }
+
+        _uiState.update { it.copy(game = updatedGame) }
+        _uiState.value.currentScore?.let { score -> pushScoreboardOverlay(updatedGame, score) }
+    }
+
+    /** Sets (or clears, with a blank [colorHex]) the score-number + period/clock zone's background color. */
+    fun setScoreClockBgColor(colorHex: String) {
+        viewModelScope.launch { configurationPort.saveScoreClockBgColor(colorHex) }
+        _uiState.update { it.copy(scoreClockBgColor = colorHex) }
+        val game = _uiState.value.game ?: return
+        _uiState.value.currentScore?.let { score -> pushScoreboardOverlay(game, score) }
     }
 
     fun toggleScoreboardExpanded() {
@@ -1217,15 +1338,16 @@ class StreamingViewModel @Inject constructor(
         val st = _uiState.value
         overlayRendererPort.updateScoreboard(
             ScoreboardState(
-                homeTeam            = game.homeTeam,
-                awayTeam            = game.awayTeam,
-                score               = score,
-                currentAdIndex      = 0,
-                ads                 = st.availableAds,
-                roundDisplayVisible = st.roundDisplayVisible,
-                clockVisible        = st.clockVisible,
-                bgColorHex          = st.scoreboardBgColor,
-                textColorHex        = st.scoreboardTextColor,
+                homeTeam             = game.homeTeam,
+                awayTeam             = game.awayTeam,
+                score                = score,
+                currentAdIndex       = 0,
+                ads                  = st.availableAds,
+                roundDisplayVisible  = st.roundDisplayVisible,
+                clockVisible         = st.clockVisible,
+                bgColorHex           = st.scoreboardBgColor,
+                textColorHex         = st.scoreboardTextColor,
+                scoreClockBgColorHex = st.scoreClockBgColor,
             )
         )
     }

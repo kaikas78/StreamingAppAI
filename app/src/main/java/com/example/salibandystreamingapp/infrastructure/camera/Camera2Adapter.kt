@@ -11,6 +11,8 @@ import android.hardware.camera2.CaptureRequest
 import android.os.Build
 import android.util.Log
 import android.view.Surface
+import com.example.salibandystreamingapp.domain.model.CameraOption
+import com.example.salibandystreamingapp.domain.model.CameraSource
 import com.example.salibandystreamingapp.domain.model.VideoFrame
 import com.example.salibandystreamingapp.domain.model.VideoResolution
 import com.example.salibandystreamingapp.domain.port.outbound.VideoCapturePort
@@ -28,6 +30,9 @@ class Camera2Adapter @Inject constructor(
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
     private var currentResolution = VideoResolution.FHD_1080P
+
+    /** Which camera to prefer — see [VideoCapturePort.setCameraSource]. */
+    private var cameraSource: CameraSource = CameraSource.AUTO
 
     /** Current zoom ratio; kept in sync with the active capture request. */
     private var currentZoomRatio = 1.0f
@@ -65,7 +70,7 @@ class Camera2Adapter @Inject constructor(
         captureSession?.close(); captureSession = null
         cameraDevice?.close();   cameraDevice   = null
 
-        val cameraId = getBackCameraId() ?: return
+        val cameraId = getActiveCameraId() ?: return
         cameraManager.openCamera(cameraId, object : CameraDevice.StateCallback() {
             override fun onOpened(camera: CameraDevice) {
                 cameraDevice = camera
@@ -123,22 +128,76 @@ class Camera2Adapter @Inject constructor(
         cameraDevice?.close();   cameraDevice   = null
     }
 
+    override fun setCameraSource(source: CameraSource) {
+        cameraSource = source
+    }
+
+    override fun getAvailableCameras(): List<CameraOption> {
+        val ids = try { cameraManager.cameraIdList } catch (_: Exception) { return emptyList() }
+        return ids.mapNotNull { id -> cameraOptionFor(id) }
+    }
+
+    private fun cameraOptionFor(id: String): CameraOption? {
+        val facing = try {
+            cameraManager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING)
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        val source = facingToSource(facing) ?: return null
+        val label = when (source) {
+            CameraSource.BUILT_IN_BACK  -> "Back camera"
+            CameraSource.BUILT_IN_FRONT -> "Front camera"
+            CameraSource.EXTERNAL       -> "External (USB) camera"
+            CameraSource.AUTO           -> return null // AUTO is a preference, never a real facing
+        }
+        return CameraOption(id = id, source = source, label = label)
+    }
+
+    private fun facingToSource(facing: Int): CameraSource? = when (facing) {
+        CameraCharacteristics.LENS_FACING_BACK     -> CameraSource.BUILT_IN_BACK
+        CameraCharacteristics.LENS_FACING_FRONT    -> CameraSource.BUILT_IN_FRONT
+        CameraCharacteristics.LENS_FACING_EXTERNAL -> CameraSource.EXTERNAL
+        else -> null
+    }
+
+    private fun idsFacing(ids: Array<String>, source: CameraSource): List<String> =
+        ids.filter { id ->
+            val facing = try {
+                cameraManager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING)
+            } catch (_: Exception) {
+                null
+            }
+            facing != null && facingToSource(facing) == source
+        }
+
     /**
-     * Returns a usable camera ID:
-     *  1. Back-facing (preferred for streaming)
-     *  2. Front-facing (common on Android emulators that only expose a virtual front camera)
-     *  3. Any available camera as a last resort
-     *  Returns null if no cameras exist or the camera list cannot be read.
+     * Returns the camera ID to actually open, honouring [cameraSource]:
+     *  - [CameraSource.EXTERNAL]: the connected USB/UVC camera, if any.
+     *  - [CameraSource.BUILT_IN_BACK] / [CameraSource.BUILT_IN_FRONT]: that
+     *    built-in lens specifically.
+     *  - [CameraSource.AUTO] (default): the external camera if one is
+     *    currently connected, otherwise the back camera.
+     * Each case falls back through back → front → "any camera" so streaming
+     * still starts on hardware missing the preferred camera, rather than
+     * failing outright. Returns null only if no camera exists at all.
      */
-    private fun getBackCameraId(): String? {
+    private fun getActiveCameraId(): String? {
         val ids = try { cameraManager.cameraIdList } catch (_: Exception) { return null }
-        return ids.firstOrNull { id ->
-            cameraManager.getCameraCharacteristics(id)
-                .get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
-        } ?: ids.firstOrNull { id ->
-            cameraManager.getCameraCharacteristics(id)
-                .get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
-        } ?: ids.firstOrNull()
+        if (ids.isEmpty()) return null
+
+        fun firstOf(source: CameraSource) = idsFacing(ids, source).firstOrNull()
+
+        val preferred = when (cameraSource) {
+            CameraSource.EXTERNAL       -> firstOf(CameraSource.EXTERNAL)
+            CameraSource.BUILT_IN_FRONT -> firstOf(CameraSource.BUILT_IN_FRONT)
+            CameraSource.BUILT_IN_BACK  -> firstOf(CameraSource.BUILT_IN_BACK)
+            CameraSource.AUTO           -> firstOf(CameraSource.EXTERNAL)
+        }
+
+        return preferred
+            ?: firstOf(CameraSource.BUILT_IN_BACK)
+            ?: firstOf(CameraSource.BUILT_IN_FRONT)
+            ?: ids.firstOrNull()
     }
 
     /**
@@ -164,7 +223,7 @@ class Camera2Adapter @Inject constructor(
      *   Landscape → 90° CCW  (same correction; sensor layout unchanged)
      */
     override fun getVideoRotationDegrees(): Int = try {
-        val cameraId = getBackCameraId() ?: return 0
+        val cameraId = getActiveCameraId() ?: return 0
         val characteristics = cameraManager.getCameraCharacteristics(cameraId)
         characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
     } catch (_: Exception) {
@@ -175,7 +234,7 @@ class Camera2Adapter @Inject constructor(
     }
 
     override fun getMaxZoomRatio(): Float = try {
-        val cameraId = getBackCameraId() ?: return 1.0f
+        val cameraId = getActiveCameraId() ?: return 1.0f
         val characteristics = cameraManager.getCameraCharacteristics(cameraId)
         characteristics.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1.0f
     } catch (_: Exception) { 1.0f }
@@ -209,7 +268,7 @@ class Camera2Adapter @Inject constructor(
         } else {
             // Older API: manually crop the sensor active array to simulate zoom.
             try {
-                val cameraId = getBackCameraId() ?: return
+                val cameraId = getActiveCameraId() ?: return
                 val characteristics = cameraManager.getCameraCharacteristics(cameraId)
                 val sensorArray = characteristics.get(
                     CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE
@@ -229,7 +288,7 @@ class Camera2Adapter @Inject constructor(
     }
 
     private fun getCameraResolutions(): List<VideoResolution> {
-        val cameraId = getBackCameraId() ?: return emptyList()
+        val cameraId = getActiveCameraId() ?: return emptyList()
         val characteristics = cameraManager.getCameraCharacteristics(cameraId)
         val streamConfigMap = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         return streamConfigMap

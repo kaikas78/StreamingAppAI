@@ -5,5 +5,7 @@ data class SavedTeam(
     val name: String,
     val shortName: String,
     val logoUri: String,
-    val rosterCsv: String
+    val rosterCsv: String,
+    /** ARGB hex color, e.g. "#CC1976D2". Blank means "use the default color". */
+    val bgColorHex: String = ""
 )

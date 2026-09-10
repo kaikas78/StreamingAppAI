@@ -5,6 +5,8 @@ import android.graphics.Color as AndroidColor
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -18,15 +20,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,6 +41,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -54,6 +61,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.core.graphics.toColorInt
+import com.example.salibandystreamingapp.domain.model.CameraSource
+import com.example.salibandystreamingapp.domain.model.SavedStreamKey
 import com.example.salibandystreamingapp.domain.model.YouTubeBroadcast
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -67,9 +76,35 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val savedStreamKeys by viewModel.savedStreamKeys.collectAsState()
     val context = LocalContext.current
     var youtubeKeyVisible by remember { mutableStateOf(false) }
     var torneopalKeyVisible by remember { mutableStateOf(false) }
+
+    val homeLogoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {}
+            viewModel.onHomeTeamLogoUrlChange(uri.toString())
+        }
+    }
+    val awayLogoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {}
+            viewModel.onAwayTeamLogoUrlChange(uri.toString())
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -112,6 +147,58 @@ fun SettingsScreen(
                     }
                 }
             )
+
+            Spacer(Modifier.height(12.dp))
+
+            // ── Saved Stream Keys ────────────────────────────────────
+            Text("Saved Stream Keys", style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Name the key above and save it so you can quickly switch between " +
+                "streams later — e.g. one per rink or event — without retyping or losing track.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier              = Modifier.fillMaxWidth(),
+                verticalAlignment     = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value         = uiState.newStreamKeyName,
+                    onValueChange = { viewModel.onNewStreamKeyNameChange(it) },
+                    label         = { Text("Name this key") },
+                    placeholder   = { Text("e.g. Kotihalli") },
+                    singleLine    = true,
+                    modifier      = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = { viewModel.saveCurrentStreamKeyAs(uiState.newStreamKeyName) },
+                    enabled = uiState.newStreamKeyName.isNotBlank() && uiState.youtubeStreamKey.isNotBlank()
+                ) {
+                    Text("Save")
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            if (savedStreamKeys.isEmpty()) {
+                Text(
+                    "No saved keys yet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                savedStreamKeys.forEach { entry ->
+                    SavedStreamKeyRow(
+                        entry      = entry,
+                        isSelected = entry.key == uiState.youtubeStreamKey,
+                        onSelect   = { viewModel.selectSavedStreamKey(entry) },
+                        onDelete   = { viewModel.deleteSavedStreamKey(entry.id) }
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+            }
 
             Spacer(Modifier.height(16.dp))
 
@@ -260,25 +347,43 @@ fun SettingsScreen(
 
             Text("Team Logos (image URL)", style = MaterialTheme.typography.labelLarge)
             Spacer(Modifier.height(6.dp))
-            OutlinedTextField(
-                value         = uiState.homeTeamLogoUrl,
-                onValueChange = { viewModel.onHomeTeamLogoUrlChange(it) },
-                label         = { Text("Home team logo URL") },
-                placeholder   = { Text("https://example.com/home.png") },
-                modifier      = Modifier.fillMaxWidth(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                singleLine    = true
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                OutlinedTextField(
+                    value         = uiState.homeTeamLogoUrl,
+                    onValueChange = { viewModel.onHomeTeamLogoUrlChange(it) },
+                    label         = { Text("Home team logo URL") },
+                    placeholder   = { Text("https://example.com/home.png") },
+                    modifier      = Modifier.weight(1f),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    singleLine    = true
+                )
+                IconButton(onClick = { homeLogoPicker.launch(arrayOf("image/*")) }) {
+                    Icon(Icons.Filled.AddPhotoAlternate, contentDescription = "Choose logo image from phone")
+                }
+            }
             Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value         = uiState.awayTeamLogoUrl,
-                onValueChange = { viewModel.onAwayTeamLogoUrlChange(it) },
-                label         = { Text("Away team logo URL") },
-                placeholder   = { Text("https://example.com/away.png") },
-                modifier      = Modifier.fillMaxWidth(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                singleLine    = true
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                OutlinedTextField(
+                    value         = uiState.awayTeamLogoUrl,
+                    onValueChange = { viewModel.onAwayTeamLogoUrlChange(it) },
+                    label         = { Text("Away team logo URL") },
+                    placeholder   = { Text("https://example.com/away.png") },
+                    modifier      = Modifier.weight(1f),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    singleLine    = true
+                )
+                IconButton(onClick = { awayLogoPicker.launch(arrayOf("image/*")) }) {
+                    Icon(Icons.Filled.AddPhotoAlternate, contentDescription = "Choose logo image from phone")
+                }
+            }
 
             Spacer(Modifier.height(16.dp))
             Text("Colors (ARGB hex, e.g. #CC000000)", style = MaterialTheme.typography.labelLarge)
@@ -481,6 +586,79 @@ fun SettingsScreen(
             HorizontalDivider()
             Spacer(Modifier.height(24.dp))
 
+            // ── Camera ────────────────────────────────────────────────────
+            Text("Camera", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Stream from the phone's built-in camera, or an external " +
+                    "USB/UVC video camera connected via a USB-C OTG adapter. " +
+                    "Whether a connected external camera is detected depends " +
+                    "on the phone and Android version — not every device " +
+                    "supports USB cameras.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CameraSourceChip(
+                    label    = "Automatic",
+                    source   = CameraSource.AUTO,
+                    selected = uiState.cameraSource,
+                    onSelect = viewModel::onCameraSourceChange,
+                )
+                CameraSourceChip(
+                    label    = "Back camera",
+                    source   = CameraSource.BUILT_IN_BACK,
+                    selected = uiState.cameraSource,
+                    onSelect = viewModel::onCameraSourceChange,
+                )
+                CameraSourceChip(
+                    label    = "Front camera",
+                    source   = CameraSource.BUILT_IN_FRONT,
+                    selected = uiState.cameraSource,
+                    onSelect = viewModel::onCameraSourceChange,
+                )
+                CameraSourceChip(
+                    label    = "External (USB)",
+                    source   = CameraSource.EXTERNAL,
+                    selected = uiState.cameraSource,
+                    onSelect = viewModel::onCameraSourceChange,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val externalConnected = uiState.availableCameras.any { it.source == CameraSource.EXTERNAL }
+                Text(
+                    text = if (externalConnected) {
+                        "✓ External camera detected"
+                    } else {
+                        "No external camera detected right now"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (externalConnected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+                TextButton(onClick = { viewModel.refreshAvailableCameras() }) {
+                    Text("Refresh")
+                }
+            }
+
+            Spacer(Modifier.height(24.dp))
+            HorizontalDivider()
+            Spacer(Modifier.height(24.dp))
+
             Text("Mainokset", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
             Button(
@@ -500,6 +678,22 @@ fun SettingsScreen(
             }
         }
     }
+}
+
+// ── Camera-source selector chip ───────────────────────────────────────────────
+
+@Composable
+private fun CameraSourceChip(
+    label: String,
+    source: CameraSource,
+    selected: CameraSource,
+    onSelect: (CameraSource) -> Unit,
+) {
+    FilterChip(
+        selected = selected == source,
+        onClick  = { onSelect(source) },
+        label    = { Text(label) }
+    )
 }
 
 // ── Color input row: text field + live preview swatch ────────────────────────
@@ -542,7 +736,44 @@ fun parseHexColor(hex: String): Color? = try {
     Color(hex.trim().toColorInt())
 } catch (_: Exception) { null }
 
-// ── YouTube broadcast row ─────────────────────────────────────────────────────
+// ── Saved stream key row ──────────────────────────────────────────────────────
+
+@Composable
+private fun SavedStreamKeyRow(
+    entry: SavedStreamKey,
+    isSelected: Boolean,
+    onSelect: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Row(
+        modifier              = Modifier.fillMaxWidth(),
+        verticalAlignment     = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                entry.name,
+                style      = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+            )
+            Text(
+                maskedStreamKeyPreview(entry.key),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Button(onClick = onSelect, enabled = !isSelected) {
+            Text(if (isSelected) "Active" else "Use")
+        }
+        IconButton(onClick = onDelete) {
+            Icon(Icons.Default.Delete, contentDescription = "Delete \"${entry.name}\"")
+        }
+    }
+}
+
+/** Shows only the last 4 characters of a stream key, e.g. "••••ab12". */
+private fun maskedStreamKeyPreview(key: String): String =
+    if (key.length <= 4) "••••" else "••••${key.takeLast(4)}"
 
 @Composable
 private fun YouTubeBroadcastRow(

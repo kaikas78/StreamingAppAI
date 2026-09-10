@@ -2,12 +2,19 @@ package com.example.salibandystreamingapp.presentation.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.salibandystreamingapp.domain.model.CameraOption
+import com.example.salibandystreamingapp.domain.model.CameraSource
+import com.example.salibandystreamingapp.domain.model.SavedStreamKey
 import com.example.salibandystreamingapp.domain.model.YouTubeBroadcast
 import com.example.salibandystreamingapp.domain.port.outbound.ConfigurationPort
+import com.example.salibandystreamingapp.domain.port.outbound.VideoCapturePort
 import com.example.salibandystreamingapp.domain.port.outbound.YouTubeApiPort
+import com.example.salibandystreamingapp.infrastructure.storage.db.SavedStreamKeyDao
+import com.example.salibandystreamingapp.infrastructure.storage.db.SavedStreamKeyEntity
 import com.example.salibandystreamingapp.infrastructure.youtube.OAuthStateManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
@@ -17,12 +24,15 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.UUID
 import javax.inject.Inject
 
 data class SettingsUiState(
     val youtubeStreamKey: String = "",
+    val newStreamKeyName: String = "",
     val torneopalApiKey: String = "",
     val torneopalEnabled: Boolean = true,
     // Scoreboard appearance
@@ -44,6 +54,10 @@ data class SettingsUiState(
     // Player rosters (CSV: "number,name" per line)
     val homeTeamRosterCsv: String = "",
     val awayTeamRosterCsv: String = "",
+    // Camera
+    val cameraSource: CameraSource = CameraSource.AUTO,
+    /** Cameras Camera2 currently reports as present — refreshed via [SettingsViewModel.refreshAvailableCameras]. */
+    val availableCameras: List<CameraOption> = emptyList(),
     val isSaved: Boolean = false,
     // YouTube OAuth2
     val youtubeOAuthClientId: String = "",
@@ -56,17 +70,35 @@ data class SettingsUiState(
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val configurationPort: ConfigurationPort,
+    private val videoCapturePort: VideoCapturePort,
     private val youTubeApiPort: YouTubeApiPort,
-    private val oAuthStateManager: OAuthStateManager
+    private val oAuthStateManager: OAuthStateManager,
+    private val savedStreamKeyDao: SavedStreamKeyDao
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
 
+    /** All named stream keys the operator has saved, ordered alphabetically. */
+    val savedStreamKeys: StateFlow<List<SavedStreamKey>> = savedStreamKeyDao.getAll()
+        .map { list -> list.map { SavedStreamKey(id = it.id, name = it.name, key = it.key) } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     init {
         loadSettings()
+        refreshAvailableCameras()
         observeOAuthCallback()
         autoSaveOnChange()
+    }
+
+    /**
+     * Re-scans Camera2's camera list. Call this when the Settings screen
+     * becomes visible (e.g. after plugging in a USB camera) to pick it up
+     * without restarting the app — the initial load in [init] only catches
+     * whatever was connected when the screen was first opened.
+     */
+    fun refreshAvailableCameras() {
+        _uiState.update { it.copy(availableCameras = videoCapturePort.getAvailableCameras()) }
     }
 
     /**
@@ -108,6 +140,7 @@ class SettingsViewModel @Inject constructor(
                     replayDurationSeconds   = configurationPort.getReplayDurationSeconds(),
                     homeTeamRosterCsv      = configurationPort.getHomeTeamRosterCsv(),
                     awayTeamRosterCsv      = configurationPort.getAwayTeamRosterCsv(),
+                    cameraSource           = configurationPort.getCameraSource(),
                     youtubeOAuthClientId   = configurationPort.getYouTubeOAuthClientId(),
                     isYouTubeConnected     = accessToken.isNotBlank(),
                 )
@@ -191,6 +224,45 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    /** Activate a previously saved named key as the current YouTube stream key. */
+    fun selectSavedStreamKey(entry: SavedStreamKey) {
+        viewModelScope.launch {
+            configurationPort.saveYouTubeStreamKey(entry.key)
+            _uiState.update { it.copy(youtubeStreamKey = entry.key, isSaved = false) }
+        }
+    }
+
+    /** Remove a saved named key. Has no effect on whichever key is currently active. */
+    fun deleteSavedStreamKey(id: String) {
+        viewModelScope.launch { savedStreamKeyDao.deleteById(id) }
+    }
+
+    fun onNewStreamKeyNameChange(name: String) {
+        _uiState.update { it.copy(newStreamKeyName = name) }
+    }
+
+    /**
+     * Save the value currently in the Stream Key field under [name] so it can be
+     * quickly re-selected later. If the current key value already matches a saved
+     * entry, that entry is renamed/updated in place instead of creating a duplicate.
+     */
+    fun saveCurrentStreamKeyAs(name: String) {
+        val trimmedName = name.trim()
+        val key = _uiState.value.youtubeStreamKey.trim()
+        if (trimmedName.isBlank() || key.isBlank()) return
+        viewModelScope.launch {
+            val existingId = savedStreamKeys.value.firstOrNull { it.key == key }?.id
+            savedStreamKeyDao.upsert(
+                SavedStreamKeyEntity(
+                    id   = existingId ?: UUID.randomUUID().toString(),
+                    name = trimmedName,
+                    key  = key
+                )
+            )
+        }
+        _uiState.update { it.copy(newStreamKeyName = "") }
+    }
+
     /** Remove stored YouTube tokens and clear the connected state. */
     fun disconnectYouTube() {
         viewModelScope.launch {
@@ -244,6 +316,7 @@ class SettingsViewModel @Inject constructor(
     fun onReplayDurationChange(seconds: Int)              { _uiState.update { it.copy(replayDurationSeconds = seconds, isSaved = false) } }
     fun onHomeTeamRosterCsvChange(csv: String)            { _uiState.update { it.copy(homeTeamRosterCsv = csv, isSaved = false) } }
     fun onAwayTeamRosterCsvChange(csv: String)            { _uiState.update { it.copy(awayTeamRosterCsv = csv, isSaved = false) } }
+    fun onCameraSourceChange(source: CameraSource)        { _uiState.update { it.copy(cameraSource = source, isSaved = false) } }
 
     fun saveSettings() {
         viewModelScope.launch {
@@ -265,6 +338,7 @@ class SettingsViewModel @Inject constructor(
                 configurationPort.saveReplayDurationSeconds(replayDurationSeconds)
                 configurationPort.saveHomeTeamRosterCsv(homeTeamRosterCsv)
                 configurationPort.saveAwayTeamRosterCsv(awayTeamRosterCsv)
+                configurationPort.setCameraSource(cameraSource)
                 configurationPort.saveYouTubeOAuthClientId(youtubeOAuthClientId)
             }
             _uiState.update { it.copy(isSaved = true) }

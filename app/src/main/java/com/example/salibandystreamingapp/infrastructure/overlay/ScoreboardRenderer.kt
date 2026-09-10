@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import com.example.salibandystreamingapp.domain.model.Period
@@ -16,8 +17,17 @@ import com.example.salibandystreamingapp.domain.model.ScoreboardState
  * Layout (left → right):
  *   HOME  │  score  │  AWAY  │  Erä N  MM:SS
  *
- * Colors are driven by [ScoreboardState.bgColorHex] and [ScoreboardState.textColorHex]
- * so the user's Settings choices are reflected in the actual stream.
+ * Background is drawn as four zones — home, score, away, period/clock —
+ * each with its own color (home/away from [ScoreboardState.homeTeam]/
+ * [ScoreboardState.awayTeam].bgColorHex, score+clock from
+ * [ScoreboardState.scoreClockBgColorHex]), all falling back to
+ * [ScoreboardState.bgColorHex] when not set, so a scoreboard with no colors
+ * configured looks exactly like a single flat bar as before. The whole bar
+ * is clipped to a rounded-rect shape first so the zone boundaries inside
+ * stay sharp while the overall outline keeps rounded corners.
+ *
+ * Text color is driven by [ScoreboardState.textColorHex] so the user's
+ * Settings choice is reflected in the actual stream.
  */
 class ScoreboardRenderer(
     private val width: Int  = 720,
@@ -48,18 +58,31 @@ class ScoreboardRenderer(
     private val dividerPaint  = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         strokeWidth = 1.5f
     }
+    private val logoPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
     // Reusable geometry objects — allocated once so render() doesn't create
     // short-lived heap objects on every clock tick (30+ calls per minute).
     private val bgRect      = RectF(0f, 0f, width.toFloat(), height.toFloat())
+    private val bgClipPath  = Path().apply { addRoundRect(bgRect, 12f, 12f, Path.Direction.CW) }
     private val textBounds  = android.graphics.Rect()
 
-    fun render(state: ScoreboardState): Bitmap {
-        val bgColor   = parseHexColor(state.bgColorHex,   Color.argb(204, 0, 0, 0))
-        val textColor = parseHexColor(state.textColorHex, Color.WHITE)
+    /**
+     * [homeLogo]/[awayLogo] are whatever is currently cached by
+     * [TeamLogoLoader] for the team's logo URL/URI — null draws no logo
+     * (not yet loaded, load failed, or none set). The caller is responsible
+     * for kicking off the async load; this method never touches disk/network.
+     */
+    fun render(state: ScoreboardState, homeLogo: Bitmap? = null, awayLogo: Bitmap? = null): Bitmap {
+        val defaultBgColor = parseHexColor(state.bgColorHex,   Color.argb(204, 0, 0, 0))
+        val textColor      = parseHexColor(state.textColorHex, Color.WHITE)
+        val homeBgColor    = state.homeTeam.bgColorHex?.takeIf { it.isNotBlank() }
+            ?.let { parseHexColor(it, defaultBgColor) } ?: defaultBgColor
+        val awayBgColor    = state.awayTeam.bgColorHex?.takeIf { it.isNotBlank() }
+            ?.let { parseHexColor(it, defaultBgColor) } ?: defaultBgColor
+        val scoreClockBgColor = state.scoreClockBgColorHex?.takeIf { it.isNotBlank() }
+            ?.let { parseHexColor(it, defaultBgColor) } ?: defaultBgColor
 
         // Update paint colors with the user-configured values
-        bgPaint.color          = bgColor
         scorePaint.color       = textColor
         teamPaint.color        = textColor
         periodLabelPaint.color = textColor
@@ -71,8 +94,6 @@ class ScoreboardRenderer(
         val canvas = Canvas(bm)
         val midY   = height / 2f
 
-        canvas.drawRoundRect(bgRect, 12f, 12f, bgPaint)
-
         // ── Score section (left 490 px) ───────────────────────────────────
         // Layout:  [HOME name]  [N – N score centered]  [AWAY name]
         // Wider section gives enough room for 4–5 character team names next
@@ -80,22 +101,62 @@ class ScoreboardRenderer(
         val scoreAreaRight = 490f
         val scoreCenterX   = scoreAreaRight / 2f      // 245
 
+        // Background zones: home | score | away | period/clock. Clip to the
+        // overall rounded shape first so the zone edges inside stay sharp
+        // while the outer corners of the bar stay rounded.
+        val scoreBandHalfWidth = 60f
+        val scoreBandLeft  = scoreCenterX - scoreBandHalfWidth
+        val scoreBandRight = scoreCenterX + scoreBandHalfWidth
+
+        canvas.save()
+        canvas.clipPath(bgClipPath)
+        bgPaint.color = homeBgColor
+        canvas.drawRect(0f, 0f, scoreBandLeft, height.toFloat(), bgPaint)
+        bgPaint.color = scoreClockBgColor
+        canvas.drawRect(scoreBandLeft, 0f, scoreBandRight, height.toFloat(), bgPaint)
+        bgPaint.color = awayBgColor
+        canvas.drawRect(scoreBandRight, 0f, scoreAreaRight, height.toFloat(), bgPaint)
+        bgPaint.color = scoreClockBgColor
+        canvas.drawRect(scoreAreaRight, 0f, width.toFloat(), height.toFloat(), bgPaint)
+        canvas.restore()
+
         val homeText = state.homeTeam.shortName
         val awayText = state.awayTeam.shortName
         val scoreText = "${state.score.homeGoals}  –  ${state.score.awayGoals}"
 
         val textBaseY = midY + teamPaint.textSize / 3f
 
+        // Team logos, when loaded — square icons inset from the top/bottom
+        // edge, pushing the team name text inward to make room for them.
+        val logoSize = height - 16f
+        val logoPad  = 8f
+        var homeTextX      = 16f
+        var awayTextRight  = scoreAreaRight - 16f
+
+        if (homeLogo != null) {
+            val dst = RectF(logoPad, logoPad, logoPad + logoSize, logoPad + logoSize)
+            canvas.drawBitmap(homeLogo, null, dst, logoPaint)
+            homeTextX = logoPad + logoSize + 8f
+        }
+        if (awayLogo != null) {
+            val dst = RectF(
+                scoreAreaRight - logoPad - logoSize, logoPad,
+                scoreAreaRight - logoPad, logoPad + logoSize
+            )
+            canvas.drawBitmap(awayLogo, null, dst, logoPaint)
+            awayTextRight = scoreAreaRight - logoPad - logoSize - 8f
+        }
+
         // Home name — left-aligned with padding
         teamPaint.textAlign = Paint.Align.LEFT
-        canvas.drawText(homeText, 16f, textBaseY, teamPaint)
+        canvas.drawText(homeText, homeTextX, textBaseY, teamPaint)
 
         // Score — centred in the score section
         canvas.drawText(scoreText, scoreCenterX, midY + scorePaint.textSize / 3f, scorePaint)
 
         // Away name — right-aligned with padding
         teamPaint.textAlign = Paint.Align.RIGHT
-        canvas.drawText(awayText, scoreAreaRight - 16f, textBaseY, teamPaint)
+        canvas.drawText(awayText, awayTextRight, textBaseY, teamPaint)
         teamPaint.textAlign = Paint.Align.LEFT   // reset
 
         // ── Period + clock section (right 230 px) ─────────────────────────

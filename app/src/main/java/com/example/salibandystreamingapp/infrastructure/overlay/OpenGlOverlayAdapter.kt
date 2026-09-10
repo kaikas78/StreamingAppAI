@@ -48,7 +48,8 @@ import kotlin.math.roundToInt
  * synchronisation is needed around the GL state.
  */
 class OpenGlOverlayAdapter @Inject constructor(
-    private val localAdRenderer: LocalAdRenderer
+    private val localAdRenderer: LocalAdRenderer,
+    private val teamLogoLoader: TeamLogoLoader
 ) : OverlayRendererPort {
 
     // ── EGL ───────────────────────────────────────────────────────────────
@@ -149,7 +150,27 @@ class OpenGlOverlayAdapter @Inject constructor(
         }
 
     override fun updateScoreboard(state: ScoreboardState) {
-        val bitmap = scoreboardRenderer.render(state)   // cheap Bitmap draw, off GL thread is fine
+        // Team logos are decoded off-thread and cached by TeamLogoLoader — this
+        // call only ever reads whatever is already cached (non-blocking) and,
+        // the first time a given logo URL/URI is seen, kicks off a background
+        // decode for it. updateScoreboard() runs on the caller's thread (the
+        // main thread, roughly once a second via the clock tick plus on score/
+        // name changes) so it must never block on disk or network I/O itself;
+        // the logo simply appears on a later push once decoding finishes.
+        val homeLogoUri = state.homeTeam.logoUri?.takeIf { it.isNotBlank() }
+        val awayLogoUri = state.awayTeam.logoUri?.takeIf { it.isNotBlank() }
+
+        val homeLogo = homeLogoUri?.let { teamLogoLoader.getCached(it) }
+        val awayLogo = awayLogoUri?.let { teamLogoLoader.getCached(it) }
+
+        if (homeLogoUri != null && !teamLogoLoader.isCached(homeLogoUri)) {
+            ioScope.launch { teamLogoLoader.loadBitmap(homeLogoUri) }
+        }
+        if (awayLogoUri != null && !teamLogoLoader.isCached(awayLogoUri)) {
+            ioScope.launch { teamLogoLoader.loadBitmap(awayLogoUri) }
+        }
+
+        val bitmap = scoreboardRenderer.render(state, homeLogo, awayLogo)   // cheap Bitmap draw, off GL thread is fine
         glHandler.post {
             pendingScoreboardBitmap?.recycle()
             pendingScoreboardBitmap = bitmap
@@ -309,6 +330,7 @@ class OpenGlOverlayAdapter @Inject constructor(
             // was about to assign it to pendingAdBitmap, causing texImage2D to
             // operate on a recycled Bitmap and crash the GL thread.
             localAdRenderer.release()
+            teamLogoLoader.release()
         }
     }
 

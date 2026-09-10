@@ -2,10 +2,13 @@ package com.example.salibandystreamingapp.presentation.streaming
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.util.Log
 import androidx.activity.compose.BackHandler
+import com.example.salibandystreamingapp.presentation.common.ColorSwatchPicker
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -37,6 +40,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -92,6 +96,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -125,6 +130,7 @@ fun StreamingScreen(
     val uiState by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     var showStopDialog by remember { mutableStateOf(false) }
+    var showScoreClockColorDialog by remember { mutableStateOf(false) }
     // A dropped/failing YouTube connection surfaces as a snackbar too (below),
     // but a snackbar auto-dismisses after a few seconds and is easy to miss
     // while attention is on the game, not the phone. This is the same
@@ -372,6 +378,7 @@ fun StreamingScreen(
                 awayLogoUrl        = uiState.awayTeamLogoUrl,
                 bgColor            = parseHexColor(uiState.scoreboardBgColor) ?: Color(0xCC000000),
                 textColor          = parseHexColor(uiState.scoreboardTextColor) ?: Color.White,
+                scoreClockBgColorHex = uiState.scoreClockBgColor,
                 containerWidthPx   = constraints.maxWidth.toFloat(),
                 containerHeightPx  = constraints.maxHeight.toFloat(),
                 onToggleExpanded   = viewModel::toggleScoreboardExpanded,
@@ -389,6 +396,7 @@ fun StreamingScreen(
                 onPositionChanged  = viewModel::onScoreboardMoved,
                 onEditHomeTeam     = { viewModel.openTeamNameEditor(isHome = true) },
                 onEditAwayTeam     = { viewModel.openTeamNameEditor(isHome = false) },
+                onEditScoreClockColor = { showScoreClockColorDialog = true },
             )
         }
 
@@ -569,7 +577,20 @@ fun StreamingScreen(
                 savedTeams     = uiState.savedTeams,
                 onRename       = { name, shortName -> viewModel.renameTeam(isHome, name, shortName) },
                 onSelectStored = { saved -> viewModel.selectStoredTeamForSide(isHome, saved) },
+                currentBgColor = (if (isHome) liveGame.homeTeam else liveGame.awayTeam).bgColorHex ?: "",
+                onColorChange  = { viewModel.setTeamBgColor(isHome, it) },
+                currentLogoUrl = (if (isHome) liveGame.homeTeam else liveGame.awayTeam).logoUri ?: "",
+                onLogoChange   = { viewModel.setTeamLogo(isHome, it) },
                 onDismiss      = viewModel::closeTeamNameEditor,
+            )
+        }
+
+        // ── Score / clock background-color dialog ───────────────────────────────────────────
+        if (showScoreClockColorDialog) {
+            ScoreClockColorDialog(
+                currentColor  = uiState.scoreClockBgColor,
+                onColorChange = { viewModel.setScoreClockBgColor(it) },
+                onDismiss     = { showScoreClockColorDialog = false },
             )
         }
 
@@ -597,10 +618,27 @@ private fun TeamNameEditDialog(
     savedTeams: List<SavedTeam>,
     onRename: (name: String, shortName: String) -> Unit,
     onSelectStored: (SavedTeam) -> Unit,
+    currentBgColor: String = "",
+    onColorChange: (String) -> Unit = {},
+    currentLogoUrl: String = "",
+    onLogoChange: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     var name      by remember(currentTeam.name) { mutableStateOf(currentTeam.name) }
     var shortName by remember(currentTeam.shortName) { mutableStateOf(currentTeam.shortName) }
+    val context = LocalContext.current
+    val logoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {}
+            onLogoChange(uri.toString())
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -637,6 +675,34 @@ private fun TeamNameEditDialog(
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("Tallenna nimi") }
 
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TeamLogo(url = currentLogoUrl, description = currentTeam.shortName)
+                    OutlinedButton(
+                        onClick  = { logoPicker.launch(arrayOf("image/*")) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Vaihda logo puhelimesta")
+                    }
+                }
+
+                HorizontalDivider()
+                Text(
+                    "Taustaväri (logo + nimi):",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                ColorSwatchPicker(
+                    selectedColorHex = currentBgColor,
+                    onColorSelected  = onColorChange,
+                )
+
                 if (savedTeams.isNotEmpty()) {
                     HorizontalDivider()
                     Text(
@@ -653,6 +719,41 @@ private fun TeamNameEditDialog(
                         }
                     }
                 }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Sulje") }
+        }
+    )
+}
+
+// ── Score number / period+clock zone background-color dialog ───────────────────
+//
+// Reachable by tapping the score "pill" in the expanded scoreboard chip.
+// Sets the background color shared by the score number and the period/clock
+// zone in both the stream overlay and (once applied) the live preview.
+
+@Composable
+private fun ScoreClockColorDialog(
+    currentColor: String,
+    onColorChange: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Tuloksen ja kellon taustaväri") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Valitse tuloksen ja erä/kello-osion taustaväri.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                ColorSwatchPicker(
+                    selectedColorHex = currentColor,
+                    onColorSelected  = onColorChange,
+                )
             }
         },
         confirmButton = {},
@@ -1109,16 +1210,18 @@ private fun DraggableScoreboardOverlay(
     onPositionChanged: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onEditHomeTeam: () -> Unit = {},
     onEditAwayTeam: () -> Unit = {},
+    scoreClockBgColorHex: String = "",
+    onEditScoreClockColor: () -> Unit = {},
 ) {
     val density = LocalDensity.current
 
-    // Starting estimate only, used before the chip's first layout pass.
-    // Width matches SCOREBOARD_CHIP_WIDTH, which both chip states now render
-    // at (collapsing/expanding only changes height, never width/position).
-    val collapsedWidthPx  = with(density) { SCOREBOARD_CHIP_WIDTH.toPx() }
+    // Starting estimate only, used before the chip's first layout pass and
+    // before the real collapsed width has ever been measured (see
+    // lastCollapsedWidthPx below).
+    val fallbackWidthPx  = with(density) { 220.dp.toPx() }
     val collapsedHeightPx = with(density) { 52.dp.toPx() }
 
-    val defaultX = (containerWidthPx - collapsedWidthPx) / 2f
+    val defaultX = (containerWidthPx - fallbackWidthPx) / 2f
     val defaultY = with(density) { 4.dp.toPx() }
 
     var position by remember { mutableStateOf(Offset(defaultX, defaultY)) }
@@ -1126,12 +1229,20 @@ private fun DraggableScoreboardOverlay(
     // Real rendered size of the chip, updated by onGloballyPositioned below.
     // Both the drag clamp and the position itself are kept within this, so
     // the chip — and its close (×) button — can never be pushed off-screen.
-    // Previously the clamp used the ~220dp collapsed-chip estimate even for
-    // the (wider) expanded chip, so dragging the collapsed pill toward the
-    // middle/right of the screen and then expanding it could run the right
-    // edge, close button included, off the edge of the screen.
-    var chipWidthPx  by remember { mutableFloatStateOf(collapsedWidthPx) }
+    var chipWidthPx  by remember { mutableFloatStateOf(fallbackWidthPx) }
     var chipHeightPx by remember { mutableFloatStateOf(collapsedHeightPx) }
+
+    // The COLLAPSED chip's own natural (wrap-content) width — measured only
+    // while collapsed, so it always reflects what the collapsed pill
+    // actually needs to show everything (logos, names, score, period,
+    // clock) on one line without clipping. The expanded chip is then never
+    // allowed to render narrower than this (see minWidth below), which in
+    // practice keeps both states at the exact same width — the collapsed
+    // row is normally the wider of the two (it's the only one that also
+    // carries the period/clock text) — so opening/closing the chip changes
+    // its height only, never its width or on-screen position, WITHOUT
+    // hardcoding a guessed width that content could later outgrow.
+    var lastCollapsedWidthPx by remember { mutableFloatStateOf(fallbackWidthPx) }
 
     fun clampToScreen(pos: Offset): Offset = Offset(
         x = pos.x.coerceIn(0f, (containerWidthPx - chipWidthPx).coerceAtLeast(0f)),
@@ -1155,6 +1266,7 @@ private fun DraggableScoreboardOverlay(
             .onGloballyPositioned { coordinates ->
                 chipWidthPx  = coordinates.size.width.toFloat()
                 chipHeightPx = coordinates.size.height.toFloat()
+                if (!expanded) lastCollapsedWidthPx = chipWidthPx
             }
             .pointerInput(Unit) {
                 detectDragGestures { change, dragAmount ->
@@ -1182,6 +1294,7 @@ private fun DraggableScoreboardOverlay(
                 clockRunning        = clockRunning,
                 roundDisplayVisible = roundDisplayVisible,
                 clockVisible        = clockVisible,
+                minWidth            = with(density) { lastCollapsedWidthPx.toDp() },
                 onCollapse          = onToggleExpanded,
                 onToggleClock       = onToggleClock,
                 onSetClockTime      = onSetClockTime,
@@ -1193,6 +1306,10 @@ private fun DraggableScoreboardOverlay(
                 onDecrementAway     = onDecrementAway,
                 onEditHome          = onEditHomeTeam,
                 onEditAway          = onEditAwayTeam,
+                homeBgColorHex      = game.homeTeam.bgColorHex ?: "",
+                awayBgColorHex      = game.awayTeam.bgColorHex ?: "",
+                scoreClockBgColorHex = scoreClockBgColorHex,
+                onEditScoreClockColor = onEditScoreClockColor,
             )
         } else {
             ScoreboardChip(
@@ -1205,20 +1322,14 @@ private fun DraggableScoreboardOverlay(
                 textColor           = textColor,
                 roundDisplayVisible = roundDisplayVisible,
                 clockVisible        = clockVisible,
+                homeBgColorHex      = game.homeTeam.bgColorHex ?: "",
+                awayBgColorHex      = game.awayTeam.bgColorHex ?: "",
+                scoreClockBgColorHex = scoreClockBgColorHex,
                 onClick             = onToggleExpanded,
             )
         }
     }
 }
-
-// Both the collapsed and expanded scoreboard chip render at this same fixed
-// width. Opening/closing the chip should only change its height (more rows
-// of controls) — not its width, which previously shifted the whole chip
-// sideways (and, combined with the on-screen clamp, snapped it toward the
-// top-left) the moment it was expanded. Wide enough for the widest row in
-// either state (the manual score +/- row is 220dp on its own, plus the 20dp
-// of column padding around it).
-private val SCOREBOARD_CHIP_WIDTH = 300.dp
 
 // ── Collapsed scoreboard chip ─────────────────────────────────────────────────
 //
@@ -1236,53 +1347,93 @@ private fun ScoreboardChip(
     modifier: Modifier = Modifier,
     roundDisplayVisible: Boolean = true,
     clockVisible: Boolean = true,
+    homeBgColorHex: String = "",
+    awayBgColorHex: String = "",
+    scoreClockBgColorHex: String = "",
     onClick: () -> Unit = {},
 ) {
+    // Same four zones as the stream overlay (home | score | away |
+    // period/clock) — each falls back to the overall [bgColor] when its own
+    // color isn't set, so a scoreboard with no colors configured still looks
+    // like a single flat pill, matching what already renders in the stream.
+    val homeZoneColor  = parseHexColor(homeBgColorHex) ?: bgColor
+    val awayZoneColor  = parseHexColor(awayBgColorHex) ?: bgColor
+    val clockZoneColor = parseHexColor(scoreClockBgColorHex) ?: bgColor
+
     Row(
         modifier = modifier
-            .width(SCOREBOARD_CHIP_WIDTH)
-            .background(bgColor, RoundedCornerShape(6.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            .clip(RoundedCornerShape(6.dp))
+            .clickable { onClick() },
         verticalAlignment = Alignment.CenterVertically
     ) {
-        TeamLogo(url = homeLogoUrl, description = homeShort)
-        Text(homeShort, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text("${score.homeGoals} – ${score.awayGoals}", color = textColor, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-        Text(awayShort, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        TeamLogo(url = awayLogoUrl, description = awayShort)
-
-        if (roundDisplayVisible || clockVisible) {
-            // Thin vertical divider
-            Box(modifier = Modifier.height(18.dp).width(1.dp).background(textColor.copy(alpha = 0.4f)))
-            if (roundDisplayVisible) {
-                Text(
-                    periodDisplayText(score.period),
-                    color      = textColor,
-                    fontSize   = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-            if (clockVisible) {
-                Text(
-                    formatClockUi(score.gameTimeSeconds),
-                    color      = textColor.copy(alpha = 0.85f),
-                    fontSize   = 12.sp,
-                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
-                )
-            }
+        Row(
+            modifier = Modifier
+                .background(homeZoneColor)
+                .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TeamLogo(url = homeLogoUrl, description = homeShort)
+            Text(homeShort, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Text(
+            "${score.homeGoals} – ${score.awayGoals}",
+            color      = textColor,
+            fontSize   = 18.sp,
+            fontWeight = FontWeight.Bold,
+            modifier   = Modifier
+                .background(clockZoneColor)
+                .padding(horizontal = 6.dp, vertical = 6.dp)
+        )
+        Row(
+            modifier = Modifier
+                .background(awayZoneColor)
+                .padding(start = 6.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(awayShort, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            TeamLogo(url = awayLogoUrl, description = awayShort)
         }
 
-        // Persistent chevron — makes it visually obvious the whole pill is
-        // tappable to open the score/team editor, instead of the operator
-        // having to guess and hunt for a tap target.
-        Icon(
-            Icons.Default.KeyboardArrowDown,
-            contentDescription = null,
-            tint = textColor.copy(alpha = 0.6f),
-            modifier = Modifier.size(16.dp)
-        )
+        Row(
+            modifier = Modifier
+                .background(clockZoneColor)
+                .padding(start = 6.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (roundDisplayVisible || clockVisible) {
+                // Thin vertical divider
+                Box(modifier = Modifier.height(18.dp).width(1.dp).background(textColor.copy(alpha = 0.4f)))
+                if (roundDisplayVisible) {
+                    Text(
+                        periodDisplayText(score.period),
+                        color      = textColor,
+                        fontSize   = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                if (clockVisible) {
+                    Text(
+                        formatClockUi(score.gameTimeSeconds),
+                        color      = textColor.copy(alpha = 0.85f),
+                        fontSize   = 12.sp,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                    )
+                }
+            }
+
+            // Persistent chevron — makes it visually obvious the whole pill is
+            // tappable to open the score/team editor, instead of the operator
+            // having to guess and hunt for a tap target.
+            Icon(
+                Icons.Default.KeyboardArrowDown,
+                contentDescription = null,
+                tint = textColor.copy(alpha = 0.6f),
+                modifier = Modifier.size(16.dp)
+            )
+        }
     }
 }
 
@@ -1348,6 +1499,8 @@ private fun ExpandedScoreboardChip(
     modifier: Modifier = Modifier,
     roundDisplayVisible: Boolean = true,
     clockVisible: Boolean = true,
+    /** Never render narrower than this — see [DraggableScoreboardOverlay]. */
+    minWidth: Dp = 0.dp,
     onCollapse: () -> Unit = {},
     onToggleClock: () -> Unit,
     onSetClockTime: (Int) -> Unit,
@@ -1359,6 +1512,10 @@ private fun ExpandedScoreboardChip(
     onDecrementAway: () -> Unit,
     onEditHome: () -> Unit = {},
     onEditAway: () -> Unit = {},
+    homeBgColorHex: String = "",
+    awayBgColorHex: String = "",
+    scoreClockBgColorHex: String = "",
+    onEditScoreClockColor: () -> Unit = {},
 ) {
     // Local state for the clock-edit dialog
     var showClockEdit  by remember { mutableStateOf(false) }
@@ -1444,7 +1601,7 @@ private fun ExpandedScoreboardChip(
 
     Column(
         modifier = modifier
-            .width(SCOREBOARD_CHIP_WIDTH)
+            .widthIn(min = minWidth)
             .background(bgColor, RoundedCornerShape(6.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -1458,33 +1615,56 @@ private fun ExpandedScoreboardChip(
         // sized button instead of being the fallback for every stray tap.
         Row(
             modifier = Modifier
-                .fillMaxWidth()
                 .padding(bottom = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TeamLogo(url = homeLogoUrl, description = homeShort)
-            TeamNameEditTarget(
-                shortName          = homeShort,
-                textColor          = textColor,
-                contentDescription = "Muokkaa kotijoukkuetta",
-                onClick            = onEditHome,
-            )
+            val homeZonePillColor = parseHexColor(homeBgColorHex) ?: Color.Transparent
+            val awayZonePillColor = parseHexColor(awayBgColorHex) ?: Color.Transparent
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(homeZonePillColor)
+                    .padding(horizontal = 2.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TeamLogo(url = homeLogoUrl, description = homeShort)
+                TeamNameEditTarget(
+                    shortName          = homeShort,
+                    textColor          = textColor,
+                    contentDescription = "Muokkaa kotijoukkuetta",
+                    onClick            = onEditHome,
+                )
+            }
+            val scoreZonePillColor = parseHexColor(scoreClockBgColorHex) ?: textColor.copy(alpha = 0.15f)
             Text(
                 "${score.homeGoals} – ${score.awayGoals}",
                 color      = textColor,
                 fontSize   = 20.sp,
                 fontWeight = FontWeight.Bold,
-                modifier   = Modifier.padding(horizontal = 2.dp)
+                modifier   = Modifier
+                    .background(scoreZonePillColor, RoundedCornerShape(4.dp))
+                    .clickable(onClickLabel = "Muokkaa tuloksen ja kellon taustaväriä") { onEditScoreClockColor() }
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
             )
-            TeamNameEditTarget(
-                shortName          = awayShort,
-                textColor          = textColor,
-                contentDescription = "Muokkaa vierasjoukkuetta",
-                onClick            = onEditAway,
-            )
-            TeamLogo(url = awayLogoUrl, description = awayShort)
-            Spacer(Modifier.weight(1f))
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(awayZonePillColor)
+                    .padding(horizontal = 2.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TeamNameEditTarget(
+                    shortName          = awayShort,
+                    textColor          = textColor,
+                    contentDescription = "Muokkaa vierasjoukkuetta",
+                    onClick            = onEditAway,
+                )
+                TeamLogo(url = awayLogoUrl, description = awayShort)
+            }
+            Spacer(Modifier.width(8.dp))
             IconButton(onClick = onCollapse, modifier = Modifier.size(32.dp)) {
                 Icon(
                     Icons.Default.Close,
@@ -1495,11 +1675,16 @@ private fun ExpandedScoreboardChip(
             }
         }
 
-        // Row 2 — score adjust controls (manual mode only)
+        // Row 2 — score adjust controls (manual mode only). No fixed/fillMax
+        // width here — a fixed or fillMaxWidth modifier would force this row
+        // (and therefore the whole chip, since the Column has no width cap of
+        // its own beyond minWidth) wider than the content actually needs,
+        // which is exactly the "chip changes width" bug this screen must not
+        // have. spacedBy just puts a fixed gap between the two columns and
+        // lets the row hug its own content instead.
         if (!torneopalEnabled) {
             Row(
-                modifier              = Modifier.width(220.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                horizontalArrangement = Arrangement.spacedBy(32.dp),
                 verticalAlignment     = Alignment.CenterVertically
             ) {
                 ScoreAdjustColumn(
@@ -1663,7 +1848,18 @@ private fun TeamLogo(
             model = url,
             contentDescription = "$description logo",
             contentScale = ContentScale.Fit,
-            onError = { loadFailed = true },
+            onError = { state ->
+                // Logged (not just swallowed) so a real failure reason —
+                // malformed URL, 404, unreachable host, wrong content type —
+                // shows up in Logcat instead of just silently falling back to
+                // the initial-letter circle with no way to tell why.
+                Log.w(
+                    "TeamLogo",
+                    "Failed to load logo for \"$description\" from \"$url\": ${state.result.throwable.message}",
+                    state.result.throwable
+                )
+                loadFailed = true
+            },
             modifier = Modifier.size(size).clip(RoundedCornerShape(3.dp))
         )
     }
