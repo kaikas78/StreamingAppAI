@@ -1,5 +1,6 @@
 package com.example.salibandystreamingapp.presentation.streaming
 
+import android.util.Log
 import android.view.Surface
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -181,11 +182,12 @@ class StreamingViewModel @Inject constructor(
             .onEach { entities ->
                 val teams = entities.map { e ->
                     SavedTeam(
-                        id        = e.id,
-                        name      = e.name,
-                        shortName = e.shortName,
-                        logoUri   = e.logoUri,
-                        rosterCsv = e.rosterCsv,
+                        id         = e.id,
+                        name       = e.name,
+                        shortName  = e.shortName,
+                        logoUri    = e.logoUri,
+                        rosterCsv  = e.rosterCsv,
+                        bgColorHex = e.bgColorHex,
                     )
                 }
                 _uiState.update { it.copy(savedTeams = teams) }
@@ -235,6 +237,15 @@ class StreamingViewModel @Inject constructor(
             val resolvedGame           = game.copy(
                 homeTeam = game.homeTeam.copy(logoUri = homeLogoUrl.ifBlank { null }, bgColorHex = homeBgColorHex),
                 awayTeam = game.awayTeam.copy(logoUri = awayLogoUrl.ifBlank { null }, bgColorHex = awayBgColorHex)
+            )
+            // Diagnostic: pins down exactly what setGame() resolved for each
+            // team's logo, and whether it came from the game itself or the
+            // Settings-level fallback, without needing to guess from Coil's
+            // (often uninformative) error state.
+            Log.d(
+                "StreamingViewModel",
+                "setGame: home logoUri(own)=\"${game.homeTeam.logoUri}\" -> resolved=\"$homeLogoUrl\"; " +
+                    "away logoUri(own)=\"${game.awayTeam.logoUri}\" -> resolved=\"$awayLogoUrl\""
             )
             val goalNotificationEnabled = configurationPort.isGoalNotificationEnabled()
             val goalBannerBgColor       = configurationPort.getGoalBannerBgColor()

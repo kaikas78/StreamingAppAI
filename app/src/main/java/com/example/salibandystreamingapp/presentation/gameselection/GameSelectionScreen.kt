@@ -2,6 +2,7 @@ package com.example.salibandystreamingapp.presentation.gameselection
 
 import android.content.Intent
 import android.net.Uri
+import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -130,11 +131,11 @@ fun GameSelectionScreen(
                             viewModel.saveTeam(id, name, shortName, logo, roster, bgColor)
                         },
                         onDeleteTeam       = { viewModel.deleteTeam(it) },
-                        onStart = { homeName, awayName, homeLogoUrl, awayLogoUrl, homeBgColor, awayBgColor, homeCsv, awayCsv ->
+                        onStart = { homeName, awayName, homeShortName, awayShortName, homeLogoUrl, awayLogoUrl, homeBgColor, awayBgColor, homeCsv, awayCsv ->
                             viewModel.saveRosters(homeCsv, awayCsv)
                             onGameSelected(
                                 viewModel.createManualGame(
-                                    homeName, awayName, homeLogoUrl, awayLogoUrl, homeBgColor, awayBgColor
+                                    homeName, awayName, homeShortName, awayShortName, homeLogoUrl, awayLogoUrl, homeBgColor, awayBgColor
                                 )
                             )
                         }
@@ -313,6 +314,7 @@ private fun ManualGameEntry(
     onSaveTeam: (id: String?, name: String, shortName: String, logo: String, roster: String, bgColor: String) -> Unit,
     onDeleteTeam: (id: String) -> Unit,
     onStart: (homeName: String, awayName: String,
+              homeShortName: String, awayShortName: String,
               homeLogoUrl: String, awayLogoUrl: String,
               homeBgColor: String, awayBgColor: String,
               homeCsv: String, awayCsv: String) -> Unit
@@ -323,6 +325,8 @@ private fun ManualGameEntry(
 
     var homeName        by rememberSaveable { mutableStateOf("") }
     var awayName        by rememberSaveable { mutableStateOf("") }
+    var homeShortName   by rememberSaveable { mutableStateOf("") }
+    var awayShortName   by rememberSaveable { mutableStateOf("") }
     var homeLogoUrl     by rememberSaveable { mutableStateOf("") }
     var awayLogoUrl     by rememberSaveable { mutableStateOf("") }
     var homeBgColor      by rememberSaveable { mutableStateOf("") }
@@ -348,7 +352,13 @@ private fun ManualGameEntry(
                 context.contentResolver.takePersistableUriPermission(
                     uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                // Was silently swallowed before — logged now so a permission
+                // grant that didn't actually stick (which would make this
+                // logo fail to load every time, permanently, once picked)
+                // shows up in Logcat instead of just quietly not working.
+                Log.w("GameSelectionScreen", "Failed to persist read permission for home logo \"$uri\"", e)
+            }
             homeLogoUrl = uri.toString()
         }
     }
@@ -360,7 +370,9 @@ private fun ManualGameEntry(
                 context.contentResolver.takePersistableUriPermission(
                     uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                Log.w("GameSelectionScreen", "Failed to persist read permission for away logo \"$uri\"", e)
+            }
             awayLogoUrl = uri.toString()
         }
     }
@@ -390,6 +402,7 @@ private fun ManualGameEntry(
                 onSelected = { team ->
                     homeTeamId      = team.id
                     homeName        = team.name
+                    homeShortName   = team.shortName
                     homeLogoUrl     = team.logoUri
                     homeRosterLocal = team.rosterCsv
                     homeBgColor     = team.bgColorHex
@@ -401,6 +414,13 @@ private fun ManualGameEntry(
                 value         = homeName,
                 onValueChange = { homeName = it; homeTeamId = null },
                 label         = { Text("Joukkueen nimi") },
+                singleLine    = true,
+                modifier      = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value         = homeShortName,
+                onValueChange = { if (it.length <= 8) homeShortName = it },
+                label         = { Text("Lyhenne (scoreboard, enintään 8 merkkiä)") },
                 singleLine    = true,
                 modifier      = Modifier.fillMaxWidth()
             )
@@ -440,7 +460,7 @@ private fun ManualGameEntry(
             if (homeName.isNotBlank()) {
                 OutlinedButton(
                     onClick  = {
-                        onSaveTeam(homeTeamId, homeName, homeName.take(4), homeLogoUrl, homeRosterLocal, homeBgColor)
+                        onSaveTeam(homeTeamId, homeName, homeShortName.trim().ifBlank { homeName.take(8) }, homeLogoUrl, homeRosterLocal, homeBgColor)
                         homeTeamId = homeTeamId ?: homeName // stable id after first save
                     },
                     modifier = Modifier.fillMaxWidth()
@@ -460,6 +480,7 @@ private fun ManualGameEntry(
                 onSelected = { team ->
                     awayTeamId      = team.id
                     awayName        = team.name
+                    awayShortName   = team.shortName
                     awayLogoUrl     = team.logoUri
                     awayRosterLocal = team.rosterCsv
                     awayBgColor     = team.bgColorHex
@@ -471,6 +492,13 @@ private fun ManualGameEntry(
                 value         = awayName,
                 onValueChange = { awayName = it; awayTeamId = null },
                 label         = { Text("Joukkueen nimi") },
+                singleLine    = true,
+                modifier      = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value         = awayShortName,
+                onValueChange = { if (it.length <= 8) awayShortName = it },
+                label         = { Text("Lyhenne (scoreboard, enintään 8 merkkiä)") },
                 singleLine    = true,
                 modifier      = Modifier.fillMaxWidth()
             )
@@ -510,7 +538,7 @@ private fun ManualGameEntry(
             if (awayName.isNotBlank()) {
                 OutlinedButton(
                     onClick  = {
-                        onSaveTeam(awayTeamId, awayName, awayName.take(4), awayLogoUrl, awayRosterLocal, awayBgColor)
+                        onSaveTeam(awayTeamId, awayName, awayShortName.trim().ifBlank { awayName.take(8) }, awayLogoUrl, awayRosterLocal, awayBgColor)
                         awayTeamId = awayTeamId ?: awayName
                     },
                     modifier = Modifier.fillMaxWidth()
@@ -523,6 +551,8 @@ private fun ManualGameEntry(
                 onClick  = {
                     onStart(
                         homeName.trim(), awayName.trim(),
+                        homeShortName.trim().ifBlank { homeName.trim() },
+                        awayShortName.trim().ifBlank { awayName.trim() },
                         homeLogoUrl.trim(), awayLogoUrl.trim(),
                         homeBgColor.trim(), awayBgColor.trim(),
                         homeRosterLocal, awayRosterLocal

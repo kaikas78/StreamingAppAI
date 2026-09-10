@@ -665,8 +665,8 @@ private fun TeamNameEditDialog(
                 )
                 OutlinedTextField(
                     value         = shortName,
-                    onValueChange = { shortName = it },
-                    label         = { Text("Lyhenne (scoreboard)") },
+                    onValueChange = { if (it.length <= 8) shortName = it },
+                    label         = { Text("Lyhenne (scoreboard, enintään 8 merkkiä)") },
                     singleLine    = true,
                     modifier      = Modifier.fillMaxWidth()
                 )
@@ -1834,7 +1834,23 @@ private fun TeamLogo(
 ) {
     if (url.isBlank()) return
 
-    var loadFailed by remember(url) { mutableStateOf(false) }
+    // Keyed by url + attempt: a genuinely broken URL/URI still falls back to
+    // the initial-letter circle, but a transient failure (SAF permission not
+    // yet warmed up right after the stream starts, a brief network hiccup)
+    // now gets one retry a couple of seconds later instead of being stuck
+    // showing the fallback forever — this is why reopening the team editor
+    // used to "fix" a logo that failed to load at stream start: it created a
+    // fresh AsyncImage instance, which retried by accident. Now it retries
+    // on its own.
+    var attempt    by remember(url) { mutableStateOf(0) }
+    var loadFailed by remember(url, attempt) { mutableStateOf(false) }
+
+    LaunchedEffect(loadFailed, attempt) {
+        if (loadFailed && attempt < 3) {
+            kotlinx.coroutines.delay(2000L)
+            attempt += 1
+        }
+    }
 
     if (loadFailed) {
         Box(
@@ -1855,7 +1871,7 @@ private fun TeamLogo(
                 // the initial-letter circle with no way to tell why.
                 Log.w(
                     "TeamLogo",
-                    "Failed to load logo for \"$description\" from \"$url\": ${state.result.throwable.message}",
+                    "Failed to load logo for \"$description\" from \"$url\" (attempt $attempt): ${state.result.throwable.message}",
                     state.result.throwable
                 )
                 loadFailed = true

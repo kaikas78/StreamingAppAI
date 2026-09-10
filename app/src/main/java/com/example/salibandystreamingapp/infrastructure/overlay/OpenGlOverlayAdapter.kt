@@ -155,8 +155,19 @@ class OpenGlOverlayAdapter @Inject constructor(
         // the first time a given logo URL/URI is seen, kicks off a background
         // decode for it. updateScoreboard() runs on the caller's thread (the
         // main thread, roughly once a second via the clock tick plus on score/
-        // name changes) so it must never block on disk or network I/O itself;
-        // the logo simply appears on a later push once decoding finishes.
+        // name changes) so it must never block on disk or network I/O itself.
+        //
+        // A logo that isn't cached yet on THIS call renders without it, and —
+        // this is the important part — nothing else in the app is guaranteed
+        // to call updateScoreboard() again soon: the periodic ~1s refresh only
+        // runs while the game clock is actively running, so a stream started
+        // before the clock is started could sit with no logo for a long time,
+        // only fixed by the next unrelated scoreboard change (a team edit, a
+        // score change, ...) happening to push a fresh frame. So once the
+        // background decode finishes, kick a follow-up render of this exact
+        // state ourselves rather than waiting for something else to trigger
+        // one. The follow-up call finds the logo already cached, so it won't
+        // recurse into another decode.
         val homeLogoUri = state.homeTeam.logoUri?.takeIf { it.isNotBlank() }
         val awayLogoUri = state.awayTeam.logoUri?.takeIf { it.isNotBlank() }
 
@@ -164,10 +175,14 @@ class OpenGlOverlayAdapter @Inject constructor(
         val awayLogo = awayLogoUri?.let { teamLogoLoader.getCached(it) }
 
         if (homeLogoUri != null && !teamLogoLoader.isCached(homeLogoUri)) {
-            ioScope.launch { teamLogoLoader.loadBitmap(homeLogoUri) }
+            ioScope.launch {
+                if (teamLogoLoader.loadBitmap(homeLogoUri) != null) updateScoreboard(state)
+            }
         }
         if (awayLogoUri != null && !teamLogoLoader.isCached(awayLogoUri)) {
-            ioScope.launch { teamLogoLoader.loadBitmap(awayLogoUri) }
+            ioScope.launch {
+                if (teamLogoLoader.loadBitmap(awayLogoUri) != null) updateScoreboard(state)
+            }
         }
 
         val bitmap = scoreboardRenderer.render(state, homeLogo, awayLogo)   // cheap Bitmap draw, off GL thread is fine

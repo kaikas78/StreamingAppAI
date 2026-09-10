@@ -166,7 +166,7 @@ class GameSelectionViewModel @Inject constructor(
                 SavedTeamEntity(
                     id         = id ?: UUID.randomUUID().toString(),
                     name       = name.trim(),
-                    shortName  = shortName.trim().ifBlank { name.trim().take(4) },
+                    shortName  = shortName.trim().ifBlank { name.trim().take(8) },
                     logoUri    = logoUri.trim(),
                     rosterCsv  = rosterCsv,
                     bgColorHex = bgColorHex.trim()
@@ -187,6 +187,8 @@ class GameSelectionViewModel @Inject constructor(
     fun createManualGame(
         homeName: String,
         awayName: String,
+        homeShortName: String = "",
+        awayShortName: String = "",
         homeLogoUrl: String,
         awayLogoUrl: String,
         homeBgColor: String = "",
@@ -196,14 +198,14 @@ class GameSelectionViewModel @Inject constructor(
         homeTeam       = Team(
             id         = TeamId(""),
             name       = homeName,
-            shortName  = homeName,
+            shortName  = homeShortName.ifBlank { homeName },
             logoUri    = homeLogoUrl.ifBlank { null },
             bgColorHex = homeBgColor.ifBlank { null },
         ),
         awayTeam       = Team(
             id         = TeamId(""),
             name       = awayName,
-            shortName  = awayName,
+            shortName  = awayShortName.ifBlank { awayName },
             logoUri    = awayLogoUrl.ifBlank { null },
             bgColorHex = awayBgColor.ifBlank { null },
         ),
