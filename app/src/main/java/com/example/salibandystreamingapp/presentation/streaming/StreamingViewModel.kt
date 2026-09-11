@@ -65,6 +65,26 @@ private const val RECONNECT_INITIAL_DELAY_MS = 3_000L
 /** Reconnect delay is doubled on each failure up to this cap. */
 private const val RECONNECT_MAX_DELAY_MS = 30_000L
 
+/** How often the stream-health watchdog checks for a silent stall. */
+private const val STREAM_HEALTH_CHECK_INTERVAL_MS = 4_000L
+
+/**
+ * If no video packet has actually been published for this long while the
+ * connection status still claims [StreamStatus.Live], treat it as a silent
+ * stall (camera/encoder/GL stuck) rather than a real RTMP-level problem —
+ * those already go through observeConnectionStatus()'s Error/Stopped
+ * handling. Generous relative to the normal 1-per-second-or-faster video
+ * packet cadence so a brief GC pause or a slow frame never false-positives.
+ */
+private const val STREAM_STALL_THRESHOLD_MS = 10_000L
+
+/**
+ * After the cheap recovery (restart camera capture) is attempted, give it
+ * this long to actually get packets flowing again before escalating to a
+ * full RTMP reconnect, and before considering another recovery attempt.
+ */
+private const val STREAM_STALL_RECOVERY_GRACE_MS = 8_000L
+
 @HiltViewModel
 class StreamingViewModel @Inject constructor(
     private val startStreamUseCase: StartStreamUseCase,
@@ -158,6 +178,13 @@ class StreamingViewModel @Inject constructor(
      */
     @Volatile private var lastLiveVideoTimestampUs = 0L
 
+    // ── Stream-health watchdog state ────────────────────────────────────
+    // Wall-clock (not encoder-PTS) time of the last video packet actually
+    // handed to the RTMP publisher, and the last time an automatic recovery
+    // was attempted — see observeStreamHealth().
+    @Volatile private var lastVideoPacketWallClockMs = 0L
+    private var lastStallRecoveryAtMs = 0L
+
     /**
      * The preview [Surface] from the UI [SurfaceView].
      * Stored so we can restart the camera with the correct targets after
@@ -167,6 +194,7 @@ class StreamingViewModel @Inject constructor(
 
     init {
         observeConnectionStatus()
+        observeStreamHealth()
         loadAds()
         observeSavedTeams()
     }
@@ -433,6 +461,11 @@ class StreamingViewModel @Inject constructor(
             activeRtmpTarget  = target
             isManualStop      = false
             reconnectDelayMs  = RECONNECT_INITIAL_DELAY_MS
+            // Reset so the health watchdog doesn't see a stale timestamp from
+            // a previous session and immediately think this new one is stuck
+            // before its first packet has even had a chance to arrive.
+            lastVideoPacketWallClockMs = System.currentTimeMillis()
+            lastStallRecoveryAtMs      = 0L
             val overlayConfig = configurationPort.getDefaultOverlayConfig()
 
             startStreamUseCase.execute(game, target, overlayConfig)
@@ -562,6 +595,7 @@ class StreamingViewModel @Inject constructor(
                             if (!isReplayingFlag) {
                                 streamPublisherPort.publish(packet)
                                 lastLiveVideoTimestampUs = packet.timestampUs
+                                lastVideoPacketWallClockMs = System.currentTimeMillis()
                             }
                         }
                         .catch { }
@@ -1430,6 +1464,71 @@ class StreamingViewModel @Inject constructor(
             }
             .catch { }
             .launchIn(viewModelScope)
+    }
+
+    /**
+     * Active connection-health monitoring on top of what the RTMP layer itself
+     * reports. [observeConnectionStatus] already reacts to [StreamPublisherPort]
+     * signalling [StreamStatus.Error]/[StreamStatus.Stopped] — a genuine
+     * socket-level failure — but a camera, encoder or GL stall can leave the
+     * RTMP socket itself still open (status stays [StreamStatus.Live]) while no
+     * new video is actually being produced or sent, so nothing there ever
+     * notices. This runs for the life of the ViewModel and, once video has
+     * gone quiet for [STREAM_STALL_THRESHOLD_MS] while the status claims to be
+     * live, first tries the cheap fix — restart camera capture into both the
+     * phone preview and the GL compositor's input surface, without touching
+     * the RTMP connection at all, which is the most common real-world cause
+     * (including the "something covered the camera surface" class of bug) —
+     * and only escalates to a full abort+reconnect if that alone doesn't get
+     * packets flowing again.
+     */
+    private fun observeStreamHealth() {
+        viewModelScope.launch {
+            while (true) {
+                delay(STREAM_HEALTH_CHECK_INTERVAL_MS)
+
+                if (isManualStop || _uiState.value.streamStatus !is StreamStatus.Live) continue
+
+                val now         = System.currentTimeMillis()
+                val silentForMs = now - lastVideoPacketWallClockMs
+                if (silentForMs < STREAM_STALL_THRESHOLD_MS) continue
+
+                // Already attempted a recovery recently — give it room to
+                // actually take effect before trying again.
+                if (now - lastStallRecoveryAtMs < STREAM_STALL_RECOVERY_GRACE_MS) continue
+
+                Log.w(
+                    "StreamingViewModel",
+                    "No video packet published for ${silentForMs}ms while streamStatus=Live — attempting automatic recovery"
+                )
+                lastStallRecoveryAtMs = now
+                _uiState.update {
+                    it.copy(errorMessage = "Stream appears stuck — attempting to recover automatically…")
+                }
+
+                val surface = previewSurface
+                if (surface != null) {
+                    runCatching {
+                        videoCapturePort.stopPreview()
+                        val overlayCameraSurface = overlayRendererPort.getCameraInputSurface()
+                        videoCapturePort.startPreview(listOf(surface, overlayCameraSurface))
+                    }.onFailure { e ->
+                        Log.w("StreamingViewModel", "Camera-restart recovery attempt failed", e)
+                    }
+                }
+
+                // Give the cheap fix a moment, then check whether it actually
+                // worked; if video is still silent, this isn't a camera-side
+                // stall (or the restart didn't fix it) — force the same
+                // abort+reconnect path a genuine RTMP error would trigger.
+                delay(STREAM_STALL_RECOVERY_GRACE_MS)
+                val stillSilent = System.currentTimeMillis() - lastVideoPacketWallClockMs >= STREAM_STALL_THRESHOLD_MS
+                if (stillSilent && !isManualStop && _uiState.value.streamStatus is StreamStatus.Live) {
+                    Log.w("StreamingViewModel", "Camera-restart recovery did not resume video — forcing an RTMP reconnect")
+                    streamPublisherPort.abortStuckConnection()
+                }
+            }
+        }
     }
 
     /**
