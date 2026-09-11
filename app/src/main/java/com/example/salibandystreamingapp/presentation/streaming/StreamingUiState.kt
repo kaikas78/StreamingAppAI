@@ -40,6 +40,13 @@ data class StreamingUiState(
     val selectedAd: Advertisement? = null,
     val adVisible: Boolean = false,
     val adLoading: Boolean = false,
+    /** True while the automatic ad-rotation slideshow is actively cycling
+     *  through the ads flagged [Advertisement.includeInRotation] — started
+     *  and stopped explicitly by the operator (the rotation button next to
+     *  the ad picker), independent of the Overlay Settings on/off switch,
+     *  which only gates whether rotation is available at all. False (the
+     *  default) just shows whichever single ad is selected, unchanging. */
+    val adRotationActive: Boolean = false,
     // ── Goal notification banner ──────────────────────────────────────────
     val lastGoalEvent: GoalEvent? = null,
     val goalBannerVisible: Boolean = false,

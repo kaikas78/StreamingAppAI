@@ -20,22 +20,24 @@ class RoomAssetAdapter @Inject constructor(
         runCatching { dao.deleteById(adId) }
 
     private fun Advertisement.toEntity() = AdvertisementEntity(
-        id              = id,
-        name            = name,
-        sourceUri       = sourceUri,
-        mediaType       = mediaType,
-        pageIndex       = pageIndex,
-        durationSeconds = durationSeconds,
-        order           = order
+        id                = id,
+        name              = name,
+        sourceUri         = sourceUri,
+        mediaType         = mediaType,
+        pageIndex         = pageIndex,
+        durationSeconds   = durationSeconds,
+        order             = order,
+        includeInRotation = includeInRotation
     )
 
     private fun AdvertisementEntity.toDomain() = Advertisement(
-        id              = id,
-        name            = name,
-        sourceUri       = sourceUri,
-        mediaType       = mediaType,
-        pageIndex       = pageIndex,
-        durationSeconds = durationSeconds,
-        order           = order
+        id                = id,
+        name              = name,
+        sourceUri         = sourceUri,
+        mediaType         = mediaType,
+        pageIndex         = pageIndex,
+        durationSeconds   = durationSeconds,
+        order             = order,
+        includeInRotation = includeInRotation
     )
 }

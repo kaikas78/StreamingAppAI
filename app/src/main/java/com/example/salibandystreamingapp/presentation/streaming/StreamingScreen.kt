@@ -10,6 +10,8 @@ import android.util.Log
 import androidx.activity.compose.BackHandler
 import com.example.salibandystreamingapp.presentation.common.ColorSwatchPicker
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -41,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -56,6 +59,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
@@ -85,6 +90,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalDensity
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.text.KeyboardActions
@@ -182,6 +188,23 @@ fun StreamingScreen(
     }
 
     LaunchedEffect(game) { viewModel.setGame(game) }
+
+    // ── Refresh the ad list on every screen resume ──────────────────────────
+    // Overlay Settings (a dialog destination layered on top of this screen —
+    // see MainActivity's NavHost) lets the operator add/remove/edit ads
+    // through its OWN ViewModel and storage calls; it never touches this
+    // screen's ViewModel, so without this an ad added mid-stream would not
+    // show up in the ad picker below until the app was restarted. A dialog
+    // destination keeps this screen at STARTED (not RESUMED) while it's on
+    // top, so ON_RESUME fires exactly when that dialog is dismissed.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) viewModel.refreshAds()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // ── Keep screen on while streaming is active ───────────────────────────
     // Prevents the phone from going to standby / power-saving mode during a
@@ -489,10 +512,18 @@ fun StreamingScreen(
             // icon button (AdToggleButton), so it no longer crowds the video.
             if (uiState.availableAds.size > 1) {
                 AdControlRow(
-                    ads        = uiState.availableAds,
-                    selectedAd = uiState.selectedAd,
-                    onSelectAd = viewModel::selectAd,
+                    ads              = uiState.availableAds,
+                    selectedAd       = uiState.selectedAd,
+                    onSelectAd       = viewModel::selectAd,
+                    rotationActive   = uiState.adRotationActive,
+                    onToggleRotation = viewModel::toggleAdRotation,
                 )
+                // Extra breathing room above Go Live/Stop specifically (the
+                // Column's spacedBy(4.dp) alone was tight enough that a tap
+                // meant for the ad controls could land on Stop Stream
+                // instead) — deliberately more than the 4dp default gap
+                // between the other rows here.
+                Spacer(Modifier.height(14.dp))
             }
 
             // Go Live / Stop — kept compact (not fillMaxWidth, smaller padding
@@ -812,29 +843,95 @@ private fun AdPreviewOverlay(
     }
 }
 
-// ── Ad name cycle chip in the bottom bar ─────────────────────────────────────────
+// ── Ad picker + rotation controls in the bottom bar ───────────────────────────
 //
-// Only rendered when multiple ads are configured — tapping cycles to the next
-// ad without changing visibility. The show/hide toggle itself lives in the
-// top bar as a small icon button (see [AdToggleButton]) so it no longer takes
-// over the video preview the way a full-width button did.
+// Only rendered when multiple ads are configured. Kept the same compact
+// ~44dp footprint as the collapsed goal-tracker chip (see [GoalTrackerChip])
+// rather than full-size text buttons, since this sits directly above the Go
+// Live/Stop button and used to eat into the camera preview / risk fat-finger
+// taps. The chip on the left opens a dropdown listing every configured ad by
+// name so the operator can jump straight to a specific one — rather than
+// only stepping sequentially through all of them — without changing
+// visibility. By default only the selected ad is shown, unchanging; the
+// icon button on the right starts/stops the automatic rotation slideshow
+// (see [StreamingViewModel.toggleAdRotation]) over just the ads checked
+// "Include in rotation" in Overlay Settings, and only appears once at least
+// two ads are checked — otherwise there is nothing to rotate between. The
+// show/hide toggle for the overlay itself lives in the top bar as a small
+// icon button (see [AdToggleButton]) so it no longer takes over the video
+// preview the way a full-width button did.
 
 @Composable
 private fun AdControlRow(
     ads: List<Advertisement>,
     selectedAd: Advertisement?,
     onSelectAd: (Advertisement) -> Unit,
+    rotationActive: Boolean,
+    onToggleRotation: () -> Unit,
 ) {
     if (selectedAd == null) return
-    val nextAd = ads[(ads.indexOf(selectedAd) + 1) % ads.size]
-    OutlinedButton(
-        onClick = { onSelectAd(nextAd) },
+    var menuExpanded by remember { mutableStateOf(false) }
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = selectedAd.name,
-            color = Color.White,
-            maxLines = 1,
-        )
+        Box {
+            OutlinedButton(
+                onClick = { menuExpanded = true },
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                modifier = Modifier
+                    .height(44.dp)
+                    .widthIn(max = 130.dp),
+            ) {
+                Text(
+                    text = selectedAd.name,
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Icon(
+                    Icons.Default.KeyboardArrowDown,
+                    contentDescription = "Choose advertisement",
+                    tint = Color.White,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+            ) {
+                ads.forEach { ad ->
+                    DropdownMenuItem(
+                        text = { Text(ad.name) },
+                        onClick = {
+                            onSelectAd(ad)
+                            menuExpanded = false
+                        },
+                        leadingIcon = {
+                            if (ad == selectedAd) {
+                                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        val rotationEligibleCount = ads.count { it.includeInRotation }
+        if (rotationEligibleCount >= 2) {
+            FilledTonalIconButton(
+                onClick  = onToggleRotation,
+                modifier = Modifier.size(44.dp)
+            ) {
+                Icon(
+                    if (rotationActive) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = if (rotationActive) "Stop ad rotation" else "Start ad rotation",
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
     }
 }
 

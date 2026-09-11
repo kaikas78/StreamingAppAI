@@ -1,5 +1,7 @@
 package com.example.salibandystreamingapp.presentation.overlaysettings
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,19 +18,25 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -49,10 +58,29 @@ fun OverlaySettingsScreen(
     viewModel: OverlaySettingsViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val context = LocalContext.current
 
     // Local form state for the "add advertisement" card
     var newAdName by remember { mutableStateOf("") }
     var newAdUrl  by remember { mutableStateOf("") }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val filePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.importFiles(uris, context)
+        }
+    }
+
+    LaunchedEffect(uiState.errorMessage) {
+        val message = uiState.errorMessage
+        if (message != null) {
+            snackbarHostState.showSnackbar(message)
+            viewModel.clearError()
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -64,7 +92,8 @@ fun OverlaySettingsScreen(
                     }
                 }
             )
-        }
+        },
+        snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { padding ->
         LazyColumn(
             modifier = Modifier
@@ -133,6 +162,31 @@ fun OverlaySettingsScreen(
                         }
                     )
                 }
+                if (uiState.config.advertisementsEnabled) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Shows each ad checked \"Include in rotation\" below for the " +
+                            "configured number of seconds, then automatically switches to " +
+                            "the next one while the ad overlay is visible on stream.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    var intervalText by remember {
+                        mutableStateOf(uiState.config.adRotationIntervalSeconds.toString())
+                    }
+                    OutlinedTextField(
+                        value = intervalText,
+                        onValueChange = { text ->
+                            intervalText = text
+                            text.toIntOrNull()?.let { viewModel.setAdRotationIntervalSeconds(it) }
+                        },
+                        label = { Text("Show each ad for (seconds)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth(0.6f)
+                    )
+                }
                 Spacer(Modifier.height(12.dp))
             }
 
@@ -144,6 +198,22 @@ fun OverlaySettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text("Add Advertisement", style = MaterialTheme.typography.labelLarge)
+
+                        OutlinedButton(
+                            onClick = { filePicker.launch(arrayOf("image/*", "application/pdf")) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text("  Add from Phone (Image or PDF)")
+                        }
+
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "or add by URL",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
                         OutlinedTextField(
                             value = newAdName,
                             onValueChange = { newAdName = it },
@@ -197,24 +267,44 @@ fun OverlaySettingsScreen(
                 }
                 items(uiState.advertisements) { ad ->
                     Card(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(ad.name, style = MaterialTheme.typography.bodyMedium)
-                                Text(
-                                    ad.sourceUri,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1
-                                )
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(ad.name, style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        ad.sourceUri,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                                IconButton(onClick = { viewModel.removeAdvertisement(ad.id) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Remove ${ad.name}")
+                                }
                             }
-                            IconButton(onClick = { viewModel.removeAdvertisement(ad.id) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Remove ${ad.name}")
+                            if (uiState.config.advertisementsEnabled) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 4.dp, end = 12.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = ad.includeInRotation,
+                                        onCheckedChange = { viewModel.toggleAdRotationInclude(ad) }
+                                    )
+                                    Text(
+                                        "Include in rotation",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }

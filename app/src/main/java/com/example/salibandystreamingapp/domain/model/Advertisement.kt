@@ -10,5 +10,10 @@ data class Advertisement(
     /** 0 for images; 0-based page number for PDF pages. */
     val pageIndex: Int = 0,
     val durationSeconds: Int = 30,
-    val order: Int
+    val order: Int,
+    /** Whether this ad participates in the automatic ad-rotation slideshow
+     *  (Overlay Settings → Advertisements → "Auto-rotate ads during stream").
+     *  Lets the operator keep an ad saved/available for manual selection
+     *  without it being cycled into the automatic rotation. */
+    val includeInRotation: Boolean = true
 )

@@ -11,5 +11,6 @@ data class AdvertisementEntity(
     val mediaType: String,
     val pageIndex: Int,
     val durationSeconds: Int,
-    val order: Int
+    val order: Int,
+    val includeInRotation: Boolean = true
 )

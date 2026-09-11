@@ -85,6 +85,12 @@ private const val STREAM_STALL_THRESHOLD_MS = 10_000L
  */
 private const val STREAM_STALL_RECOVERY_GRACE_MS = 8_000L
 
+/** How often the automatic ad-rotation slideshow checks whether it's time
+ *  to advance to the next ad — see observeAdRotation(). Coarser than the
+ *  actual per-ad duration (which is normally several seconds) is fine; this
+ *  just bounds how late an advance can fire relative to the configured time. */
+private const val AD_ROTATION_CHECK_INTERVAL_MS = 1_000L
+
 @HiltViewModel
 class StreamingViewModel @Inject constructor(
     private val startStreamUseCase: StartStreamUseCase,
@@ -185,6 +191,11 @@ class StreamingViewModel @Inject constructor(
     @Volatile private var lastVideoPacketWallClockMs = 0L
     private var lastStallRecoveryAtMs = 0L
 
+    /** Wall-clock time the currently-shown ad was put on screen — either by
+     *  the operator (manual selection / show toggle) or by the automatic
+     *  rotation advancing — see observeAdRotation() and showAd(). */
+    private var lastAdRotationAtMs = 0L
+
     /**
      * The preview [Surface] from the UI [SurfaceView].
      * Stored so we can restart the camera with the correct targets after
@@ -195,6 +206,7 @@ class StreamingViewModel @Inject constructor(
     init {
         observeConnectionStatus()
         observeStreamHealth()
+        observeAdRotation()
         loadAds()
         observeSavedTeams()
     }
@@ -428,6 +440,29 @@ class StreamingViewModel @Inject constructor(
         val state = _uiState.value
         val ad = state.selectedAd ?: state.availableAds.firstOrNull() ?: return
         if (state.adVisible) hideAd() else showAd(ad)
+    }
+
+    /**
+     * Explicit start/stop for the automatic ad-rotation slideshow — see
+     * [observeAdRotation]. Starting it shows the currently-selected ad (or
+     * the first rotation-eligible one if nothing sensible is selected) and
+     * makes the overlay visible if it wasn't already; by default (never
+     * started, or stopped again) the ad overlay just displays whichever
+     * single ad is selected rather than cycling on its own. A no-op if fewer
+     * than two saved ads are flagged [Advertisement.includeInRotation] —
+     * there is nothing to rotate between.
+     */
+    fun toggleAdRotation() {
+        val state = _uiState.value
+        if (state.adRotationActive) {
+            _uiState.update { it.copy(adRotationActive = false) }
+            return
+        }
+        val rotationAds = state.availableAds.filter { it.includeInRotation }
+        if (rotationAds.size < 2) return
+        _uiState.update { it.copy(adRotationActive = true) }
+        val startAd = state.selectedAd?.takeIf { it.includeInRotation } ?: rotationAds.first()
+        showAd(startAd)
     }
 
     // ── Goal banner ───────────────────────────────────────────────────────
@@ -1306,6 +1341,11 @@ class StreamingViewModel @Inject constructor(
     // ── Private helpers ───────────────────────────────────────────────────
 
     private fun showAd(ad: Advertisement) {
+        // Reset the rotation clock on every show — manual (operator picked/
+        // toggled this ad) or automatic (observeAdRotation() advancing) — so
+        // a manual pick always gets the full configured interval before the
+        // automatic rotation (if enabled) advances again.
+        lastAdRotationAtMs = System.currentTimeMillis()
         _uiState.update { it.copy(selectedAd = ad, adVisible = true, adLoading = true) }
         viewModelScope.launch(Dispatchers.IO) {
             overlayRendererPort.updateAdvertisement(ad)
@@ -1314,7 +1354,11 @@ class StreamingViewModel @Inject constructor(
     }
 
     private fun hideAd() {
-        _uiState.update { it.copy(adVisible = false, adLoading = false) }
+        // Hiding the overlay entirely also stops any active rotation — there
+        // is nothing to cycle while nothing is shown, and leaving the flag
+        // set would silently resume cycling next time the ad is shown again
+        // without the operator explicitly restarting it.
+        _uiState.update { it.copy(adVisible = false, adLoading = false, adRotationActive = false) }
         viewModelScope.launch(Dispatchers.IO) {
             overlayRendererPort.updateAdvertisement(null)
         }
@@ -1325,14 +1369,38 @@ class StreamingViewModel @Inject constructor(
             assetStoragePort.getAdvertisements()
                 .onSuccess { ads ->
                     _uiState.update { state ->
+                        // Re-resolve by id rather than only filling in when null, so
+                        // an ad added/edited/removed elsewhere (e.g. the Overlay
+                        // Settings dialog, which shares storage but not this
+                        // ViewModel — see refreshAds()) is picked up even when a
+                        // selection already exists: a stale selectedAd reference
+                        // would otherwise keep showing outdated data (e.g. an
+                        // includeInRotation flag toggled from Settings) or, if the
+                        // ad was deleted, point at nothing in the new list at all.
+                        val resolvedSelected = state.selectedAd
+                            ?.let { sel -> ads.find { it.id == sel.id } }
+                            ?: ads.firstOrNull()
                         state.copy(
                             availableAds = ads,
-                            selectedAd   = state.selectedAd ?: ads.firstOrNull()
+                            selectedAd   = resolvedSelected
                         )
                     }
                 }
         }
     }
+
+    /**
+     * Re-reads the saved advertisement list from storage. The Overlay
+     * Settings screen (a dialog destination layered on top of this one, see
+     * MainActivity's NavHost) adds/edits/removes ads through its own
+     * ViewModel and storage calls directly — it never touches this
+     * ViewModel's state — so without this, an ad added mid-stream would not
+     * appear in the streaming screen's ad picker until the app/session was
+     * restarted. Called on every screen resume (see StreamingScreen's
+     * lifecycle observer), which fires as soon as the Overlay Settings
+     * dialog is dismissed.
+     */
+    fun refreshAds() = loadAds()
 
     private fun zeroScore() = Score(
         homeGoals = 0, awayGoals = 0,
@@ -1527,6 +1595,57 @@ class StreamingViewModel @Inject constructor(
                     Log.w("StreamingViewModel", "Camera-restart recovery did not resume video — forcing an RTMP reconnect")
                     streamPublisherPort.abortStuckConnection()
                 }
+            }
+        }
+    }
+
+    /**
+     * Optional automatic ad-rotation slideshow. By default the ad overlay
+     * (when visible) just shows whichever single ad is selected — this only
+     * cycles once the operator explicitly starts it via [toggleAdRotation]
+     * (the rotation button next to the streaming screen's ad picker), and
+     * only while at least two saved ads are flagged
+     * [Advertisement.includeInRotation] (configured in Overlay Settings →
+     * Advertisements, which also holds the master on/off switch and the
+     * interval). While active, advances to the next ad in that subset every
+     * [OverlayConfig.adRotationIntervalSeconds], looping back to the first
+     * after the last. Ads NOT flagged for rotation stay available for manual
+     * selection (see [selectAd]) without ever being cycled in automatically.
+     *
+     * Polls rather than scheduling a single delayed job so that a setting
+     * change made mid-stream (interval, master on/off, or which ads are
+     * included) takes effect within [AD_ROTATION_CHECK_INTERVAL_MS] instead
+     * of only on the next stream start — consistent with how the rest of
+     * Overlay Settings is re-read fresh rather than cached (see
+     * [setAutoReplayOnGoalEnabled]'s doc comment).
+     */
+    private fun observeAdRotation() {
+        viewModelScope.launch {
+            while (true) {
+                delay(AD_ROTATION_CHECK_INTERVAL_MS)
+
+                val state = _uiState.value
+                if (!state.adRotationActive) continue
+                if (!state.adVisible) continue // paused while the ad overlay itself is hidden
+
+                val config = configurationPort.getDefaultOverlayConfig()
+                if (!config.advertisementsEnabled) {
+                    // Settings-level master switch was turned off mid-rotation —
+                    // stop so the operator isn't left with a "Stop rotation"
+                    // button controlling a feature Settings says is disabled.
+                    _uiState.update { it.copy(adRotationActive = false) }
+                    continue
+                }
+
+                val rotationAds = state.availableAds.filter { it.includeInRotation }
+                if (rotationAds.size < 2) continue
+
+                val intervalMs = config.adRotationIntervalSeconds.coerceAtLeast(1) * 1_000L
+                if (System.currentTimeMillis() - lastAdRotationAtMs < intervalMs) continue
+
+                val currentIndex = rotationAds.indexOf(state.selectedAd)
+                val nextIndex    = if (currentIndex < 0) 0 else (currentIndex + 1) % rotationAds.size
+                showAd(rotationAds[nextIndex])
             }
         }
     }
