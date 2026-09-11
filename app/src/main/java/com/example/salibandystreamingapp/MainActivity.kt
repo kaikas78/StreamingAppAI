@@ -31,8 +31,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.compose.ui.window.DialogProperties
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.dialog
 import androidx.navigation.compose.rememberNavController
 import com.example.salibandystreamingapp.domain.model.Game
 import com.example.salibandystreamingapp.infrastructure.youtube.OAuthStateManager
@@ -179,7 +181,22 @@ private fun FloorballStreamerNavigation() {
                 )
             }
         }
-        composable(Routes.OVERLAY_SETTINGS) {
+        // A dialog destination, not a plain composable — the operator opens this
+        // MID-STREAM by tapping the gear icon on the streaming screen. A normal
+        // composable() destination fully replaces StreamingScreen in the NavHost,
+        // disposing its CameraPreview surface, which called
+        // viewModel.stopCameraPreview() and killed the video feed into the
+        // encoder/RTMP pipeline — the stream would silently die in the
+        // background while "Overlay Settings" was open, with nothing to
+        // reconnect it afterwards. A dialog destination renders in its own
+        // window on TOP of the still-composed StreamingScreen underneath, so
+        // the camera surface, GL compositor and RTMP push all keep running
+        // the whole time this is open. usePlatformDefaultWidth = false makes
+        // the dialog span the full screen instead of a small centered box.
+        dialog(
+            Routes.OVERLAY_SETTINGS,
+            dialogProperties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
             OverlaySettingsScreen(onNavigateBack = { navController.popBackStack() })
         }
         composable(Routes.SETTINGS) {
