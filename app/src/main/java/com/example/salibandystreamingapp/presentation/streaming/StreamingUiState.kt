@@ -26,6 +26,20 @@ data class StreamingUiState(
     val errorMessage: String? = null,
     /** False when Torneopal is disabled in Settings — enables manual score controls. */
     val torneopalEnabled: Boolean = true,
+    /**
+     * Operator-triggered override, only meaningful while [torneopalEnabled] is
+     * true: when set, Torneopal's automatic score/clock/goal-banner updates
+     * are ignored and the manual score +/- and period +/- controls are shown
+     * instead, for use when the Torneopal connection is unreliable during a
+     * live stream. The goal (⚽) button behaves differently while this is on:
+     * it skips the scorer/assist picker and instead starts/stops a bounded
+     * background poll of Torneopal (see [goalPollActive]) that tries to fill
+     * in the real scorer once Torneopal's data catches up.
+     */
+    val manualScoreOverrideEnabled: Boolean = false,
+    /** True while the bounded post-goal Torneopal detail poll (started from
+     *  the ⚽ button under [manualScoreOverrideEnabled]) is actively running. */
+    val goalPollActive: Boolean = false,
     /** True while the scoreboard is tapped open to show +/− controls. */
     val scoreboardExpanded: Boolean = false,
     // ── Scoreboard appearance (loaded from Settings) ──────────────────────

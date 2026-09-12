@@ -46,8 +46,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -90,6 +92,13 @@ private const val STREAM_STALL_RECOVERY_GRACE_MS = 8_000L
  *  actual per-ad duration (which is normally several seconds) is fine; this
  *  just bounds how late an advance can fire relative to the configured time. */
 private const val AD_ROTATION_CHECK_INTERVAL_MS = 1_000L
+
+/** Poll interval for the bounded post-goal Torneopal detail poll (manual
+ *  score override mode) — see toggleGoalDetailPoll(). */
+private const val GOAL_POLL_INTERVAL_SECONDS = 5
+
+/** Hard cap on poll attempts: 24 attempts * 5s = 120s (2 minutes) max. */
+private const val GOAL_POLL_MAX_ATTEMPTS = 24
 
 @HiltViewModel
 class StreamingViewModel @Inject constructor(
@@ -154,6 +163,14 @@ class StreamingViewModel @Inject constructor(
 
     /** Animates zoom from its current value to a target ratio. Cancelled on direct pinch input. */
     private var zoomJob: Job? = null
+
+    /**
+     * Bounded background poll started from the goal (⚽) button while
+     * [StreamingUiState.manualScoreOverrideEnabled] is on — tries to pick up
+     * the real scorer/assist from Torneopal once its data catches up.
+     * Cancelled on completion, timeout, or a second tap of the ⚽ button.
+     */
+    private var goalPollJob: Job? = null
 
     /**
      * Ring buffer that holds the last [replayDurationSeconds] (max 20 s) of
@@ -816,6 +833,16 @@ class StreamingViewModel @Inject constructor(
      * clock is always restored.
      */
     fun toggleGoalTracker() {
+        // Under manual score override, Torneopal's own score sync is paused
+        // (see startScoreSync's early-return guard) and the operator enters
+        // scores manually, so the scorer/assist picker below is skipped
+        // entirely — the ⚽ button instead starts/stops a bounded background
+        // poll that tries to auto-fill the real scorer once Torneopal's data
+        // catches up. See toggleGoalDetailPoll().
+        if (_uiState.value.manualScoreOverrideEnabled) {
+            toggleGoalDetailPoll()
+            return
+        }
         if (_uiState.value.goalTrackerExpanded) {
             cancelGoalSelection()
             return
@@ -858,6 +885,85 @@ class StreamingViewModel @Inject constructor(
             )
         }
         if (wasRunning) startClock()
+    }
+
+    /**
+     * Toggle the manual score override on/off. Only meaningful while
+     * Torneopal is enabled ([StreamingUiState.torneopalEnabled]) — it lets
+     * the operator fall back to fully manual scoring (the same +/- and
+     * period controls used in non-Torneopal mode) for the rest of the
+     * stream, for when the Torneopal connection is unreliable.
+     *
+     * Turning it OFF cancels any in-flight goal-detail poll immediately —
+     * once Torneopal is trusted again there is no reason to keep waiting on
+     * a poll that was started to work around it being untrusted.
+     */
+    fun toggleManualScoreOverride() {
+        val turningOn = !_uiState.value.manualScoreOverrideEnabled
+        if (!turningOn) {
+            goalPollJob?.cancel()
+            goalPollJob = null
+        }
+        _uiState.update {
+            it.copy(
+                manualScoreOverrideEnabled = turningOn,
+                goalPollActive             = if (turningOn) it.goalPollActive else false,
+            )
+        }
+    }
+
+    /**
+     * Manual-score-override replacement for the scorer/assist picker.
+     *
+     * Tapping the ⚽ button while override is active does not open the
+     * manual picker — the operator is already entering scores manually via
+     * the scoreboard's +/- controls. Instead this starts a bounded
+     * background poll of Torneopal (reusing [syncScoreUseCase], the same
+     * one [startScoreSync] uses, just on a much shorter interval) that
+     * watches for Torneopal's own score to move past the score recorded
+     * when the goal happened. As soon as it does — meaning Torneopal's data
+     * has caught up — the real scorer/assist is fetched and shown via
+     * [fetchGoalAndShowBanner], exactly as it would be in fully-automatic
+     * Torneopal mode.
+     *
+     * The poll gives up after [GOAL_POLL_MAX_ATTEMPTS] * [GOAL_POLL_INTERVAL_SECONDS]
+     * (2 minutes) if Torneopal never catches up, and can be cancelled early
+     * by tapping the ⚽ button again while it is running.
+     */
+    private fun toggleGoalDetailPoll() {
+        val game = _uiState.value.game ?: return
+
+        if (_uiState.value.goalPollActive) {
+            goalPollJob?.cancel()
+            goalPollJob = null
+            _uiState.update { it.copy(goalPollActive = false) }
+            return
+        }
+
+        // Same "a goal just happened" operator intent as the normal goal
+        // tracker, so trigger the instant replay the same way it does.
+        viewModelScope.launch {
+            if (configurationPort.isAutoReplayOnGoalEnabled()) {
+                triggerReplay()
+            }
+        }
+
+        val baseline = _uiState.value.currentScore
+        _uiState.update { it.copy(goalPollActive = true) }
+        goalPollJob = viewModelScope.launch {
+            val caughtUp = syncScoreUseCase.execute(game.id, intervalSeconds = GOAL_POLL_INTERVAL_SECONDS)
+                .take(GOAL_POLL_MAX_ATTEMPTS)
+                .catch { }
+                .firstOrNull { polled ->
+                    baseline == null ||
+                        polled.homeGoals > baseline.homeGoals ||
+                        polled.awayGoals > baseline.awayGoals
+                }
+            if (caughtUp != null) {
+                fetchGoalAndShowBanner(game)
+            }
+            _uiState.update { it.copy(goalPollActive = false) }
+        }
     }
 
     /**
@@ -1411,6 +1517,14 @@ class StreamingViewModel @Inject constructor(
     private fun startScoreSync(game: Game, scope: CoroutineScope = viewModelScope) {
         syncScoreUseCase.execute(game.id, intervalSeconds = 30)
             .onEach { newScore ->
+                // While the operator has manual score override active, ignore
+                // Torneopal's automatic score/clock/goal-banner updates
+                // entirely — the manual +/- and period controls are driving
+                // the scoreboard instead. The goal-detail poll started from
+                // the ⚽ button (toggleGoalDetailPoll) uses this same use
+                // case independently to watch for Torneopal catching up.
+                if (_uiState.value.manualScoreOverrideEnabled) return@onEach
+
                 val previousScore = _uiState.value.currentScore
                 _uiState.update { it.copy(currentScore = newScore) }
                 // Use the CURRENT game from uiState, not the [game] this sync

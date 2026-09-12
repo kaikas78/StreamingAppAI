@@ -172,7 +172,14 @@ fun OverlaySettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(8.dp))
-                    var intervalText by remember {
+                    // Keyed on the loaded value (not `remember { }` alone) so this
+                    // re-syncs once loadSettings()'s async DataStore read actually
+                    // resolves. Without the key, the very first composition — which
+                    // happens before that read completes — would freeze this field
+                    // at OverlayConfig()'s in-memory default (8s) forever, making a
+                    // previously-saved interval look like it had reverted even
+                    // though the real stored value was untouched.
+                    var intervalText by remember(uiState.config.adRotationIntervalSeconds) {
                         mutableStateOf(uiState.config.adRotationIntervalSeconds.toString())
                     }
                     OutlinedTextField(

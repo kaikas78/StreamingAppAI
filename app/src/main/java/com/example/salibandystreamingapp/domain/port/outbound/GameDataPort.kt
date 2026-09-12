@@ -6,9 +6,17 @@ import com.example.salibandystreamingapp.domain.model.GoalEvent
 import com.example.salibandystreamingapp.domain.model.Player
 import com.example.salibandystreamingapp.domain.model.Score
 import com.example.salibandystreamingapp.domain.model.TeamId
+import java.time.LocalDate
 
 interface GameDataPort {
     suspend fun getUpcomingGames(): Result<List<Game>>
+    /**
+     * Same as [getUpcomingGames] but for an arbitrary [date] instead of
+     * always "today" — lets the operator browse a future day's schedule
+     * (e.g. tomorrow's games) to set up teams/rosters ahead of time, when
+     * nothing is scheduled today.
+     */
+    suspend fun getGamesForDate(date: LocalDate): Result<List<Game>>
     suspend fun getLiveScore(gameId: GameId): Result<Score>
     suspend fun getGameDetail(gameId: GameId): Result<Game>
     /**

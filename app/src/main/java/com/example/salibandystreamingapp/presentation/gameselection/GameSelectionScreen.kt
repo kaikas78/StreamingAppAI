@@ -28,6 +28,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -68,6 +70,8 @@ import com.example.salibandystreamingapp.domain.model.SavedTeam
 import com.example.salibandystreamingapp.presentation.common.ColorSwatchPicker
 import com.example.salibandystreamingapp.domain.model.TeamId
 import java.text.SimpleDateFormat
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 
@@ -142,7 +146,22 @@ fun GameSelectionScreen(
                     )
                 }
             } else {
-                // ── Torneopal mode: roster card + game list ────────────────────
+                // ── Torneopal mode: date selector + roster card + game list ────
+                val selectedDate by viewModel.selectedDate.collectAsState()
+
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // Lets the operator browse a different day's Torneopal
+                    // schedule (typically forward, to a future day) so teams
+                    // and rosters can be set up in advance when nothing is
+                    // scheduled today yet — see GameSelectionViewModel.selectDate().
+                    DateSelectorRow(
+                        selectedDate  = selectedDate,
+                        onPreviousDay = viewModel::goToPreviousDay,
+                        onNextDay     = viewModel::goToNextDay,
+                        onToday       = viewModel::goToToday,
+                    )
+                    HorizontalDivider()
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (val state = uiState) {
                     is GameSelectionUiState.Loading -> {
                         CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
@@ -153,7 +172,20 @@ fun GameSelectionScreen(
                                 modifier = Modifier.align(Alignment.Center),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Text("No upcoming games today", style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    if (selectedDate == LocalDate.now()) {
+                                        "Ei otteluita tänään"
+                                    } else {
+                                        "Ei otteluita valittuna päivänä"
+                                    },
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    "Selaa seuraavia päiviä ▶-painikkeella löytääksesi tulevan ottelun.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                                 Spacer(Modifier.height(8.dp))
                                 Button(onClick = { viewModel.loadGames() }) { Text("Refresh") }
                             }
@@ -178,6 +210,22 @@ fun GameSelectionScreen(
                             }
                             LaunchedEffect(fetchedAwayRoster?.requestId) {
                                 fetchedAwayRoster?.let { awayRosterLocal = it.csv }
+                            }
+
+                            // Auto-fetch both teams' rosters from Torneopal as soon as a
+                            // game is selected for roster purposes (including the default
+                            // selection — the first game in today's list — on initial
+                            // load), instead of requiring the operator to expand the
+                            // roster card and tap "Hae" separately for each side. Keyed on
+                            // the game id so it only re-fires when the selection actually
+                            // changes, not on every recomposition; a failed/empty fetch
+                            // just leaves the CSV field blank for manual typing, and the
+                            // "Hae" buttons in RosterCard remain as a manual retry.
+                            LaunchedEffect(selectedRosterGame?.id?.value) {
+                                selectedRosterGame?.let { game ->
+                                    viewModel.fetchHomeRosterFromTorneopal(game.homeTeam.id)
+                                    viewModel.fetchAwayRosterFromTorneopal(game.awayTeam.id)
+                                }
                             }
 
                             LazyColumn(
@@ -229,8 +277,68 @@ fun GameSelectionScreen(
                         }
                     }
                 }
+                    } // Box(weight)
+                } // Column
             }
         }
+    }
+}
+
+// ── Day stepper for the Torneopal game list ───────────────────────────────────
+
+/**
+ * Lets the operator step the visible Torneopal game list forward/back a day
+ * at a time (see GameSelectionViewModel.selectDate()). The main use case is
+ * stepping forward when nothing is scheduled today, to find and prepare a
+ * future game's teams/rosters ahead of time — so "previous day" is disabled
+ * once back at today (past games aren't useful for that), while "next day"
+ * has no upper bound.
+ */
+@Composable
+private fun DateSelectorRow(
+    selectedDate: LocalDate,
+    onPreviousDay: () -> Unit,
+    onNextDay: () -> Unit,
+    onToday: () -> Unit,
+) {
+    val isToday = selectedDate == LocalDate.now()
+    Row(
+        modifier              = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+        verticalAlignment     = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        IconButton(onClick = onPreviousDay, enabled = !isToday) {
+            Icon(Icons.Default.ChevronLeft, contentDescription = "Edellinen päivä")
+        }
+        Text(
+            formatSelectedDate(selectedDate),
+            style    = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+        IconButton(onClick = onNextDay) {
+            Icon(Icons.Default.ChevronRight, contentDescription = "Seuraava päivä")
+        }
+        if (!isToday) {
+            Spacer(Modifier.width(4.dp))
+            OutlinedButton(onClick = onToday) {
+                Text("Tänään")
+            }
+        }
+    }
+}
+
+private val dayLabelFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("EEE d.M.", Locale("fi", "FI"))
+
+/** "Tänään" / "Huomenna" for the next two days, otherwise e.g. "ke 17.9." */
+private fun formatSelectedDate(date: LocalDate): String {
+    val today = LocalDate.now()
+    return when (date) {
+        today             -> "Tänään"
+        today.plusDays(1) -> "Huomenna"
+        else              -> date.format(dayLabelFormatter)
     }
 }
 
@@ -614,14 +722,14 @@ private fun RosterCard(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        "Yksi pelaaja per rivi: numero,nimi  (esim. 7,Mäkinen) — tai hae Torneopalista",
+                        "Yksi pelaaja per rivi: numero,nimi  (esim. 7,Mäkinen)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
                     if (games.isNotEmpty()) {
                         Text(
-                            "Kokoonpanot haetaan tästä ottelusta:",
+                            "Kokoonpanot haetaan automaattisesti Torneopalista tästä ottelusta — \"Hae\"-painikkeella voi hakea uudelleen:",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -650,7 +758,7 @@ private fun RosterCard(
                             onClick  = { selectedGame?.let { onFetchHomeRoster(it.homeTeam.id) } },
                             enabled  = selectedGame != null && !isFetching
                         ) {
-                            Text("Hae")
+                            Text("Hae uudelleen")
                         }
                     }
                     Row(
@@ -671,7 +779,7 @@ private fun RosterCard(
                             onClick  = { selectedGame?.let { onFetchAwayRoster(it.awayTeam.id) } },
                             enabled  = selectedGame != null && !isFetching
                         ) {
-                            Text("Hae")
+                            Text("Hae uudelleen")
                         }
                     }
 

@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 import java.util.UUID
 import javax.inject.Inject
 
@@ -46,6 +47,16 @@ class GameSelectionViewModel @Inject constructor(
 
     private val _torneopalEnabled = MutableStateFlow(true)
     val torneopalEnabled: StateFlow<Boolean> = _torneopalEnabled.asStateFlow()
+
+    /**
+     * The day currently being browsed for Torneopal games — defaults to
+     * today. Changed via [selectDate]/[goToPreviousDay]/[goToNextDay]/
+     * [goToToday] so the operator can look ahead to a future day's schedule
+     * (and set up teams/rosters for that game in advance) when nothing is
+     * scheduled today yet.
+     */
+    private val _selectedDate = MutableStateFlow(LocalDate.now())
+    val selectedDate: StateFlow<LocalDate> = _selectedDate.asStateFlow()
 
     /** Pre-loaded logo URLs from settings — used to pre-fill the manual entry form. */
     private val _savedHomeLogoUrl = MutableStateFlow("")
@@ -107,12 +118,50 @@ class GameSelectionViewModel @Inject constructor(
             _savedHomeRosterCsv.value  = configurationPort.getHomeTeamRosterCsv()
             _savedAwayRosterCsv.value  = configurationPort.getAwayTeamRosterCsv()
             _uiState.value = GameSelectionUiState.Loading
-            selectGameUseCase.execute()
+            // Reloading "today" keeps using execute() (rather than
+            // executeForDate(LocalDate.now())) so this stays exactly the
+            // plain today-only call it always was; only browsing to a
+            // different day switches to the date-parameterised call.
+            val date = _selectedDate.value
+            val result = if (date == LocalDate.now()) {
+                selectGameUseCase.execute()
+            } else {
+                selectGameUseCase.executeForDate(date)
+            }
+            result
                 .onSuccess { games -> _uiState.value = GameSelectionUiState.Success(games) }
                 .onFailure { error ->
                     _uiState.value = GameSelectionUiState.Error(error.message ?: "Failed to load games")
                 }
         }
+    }
+
+    /**
+     * Switch which day's Torneopal schedule is shown and reload it. Used by
+     * the day-stepper controls on the game list so the operator can browse
+     * ahead to a future day (e.g. when nothing is scheduled today) and start
+     * setting up teams/rosters for that game early.
+     */
+    fun selectDate(date: LocalDate) {
+        _selectedDate.value = date
+        loadGames()
+    }
+
+    /** Step back one day. Never goes earlier than today — past games aren't
+     *  useful for advance team/roster setup. */
+    fun goToPreviousDay() {
+        val previous = _selectedDate.value.minusDays(1)
+        if (!previous.isBefore(LocalDate.now())) selectDate(previous)
+    }
+
+    /** Step forward one day. */
+    fun goToNextDay() {
+        selectDate(_selectedDate.value.plusDays(1))
+    }
+
+    /** Jump back to today. */
+    fun goToToday() {
+        selectDate(LocalDate.now())
     }
 
     /** Save rosters to DataStore so StreamingViewModel can load them when the game starts. */

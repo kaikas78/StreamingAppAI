@@ -65,7 +65,7 @@ class DataStoreConfigAdapter @Inject constructor(
                 ?.let { runCatching { OverlayPosition.valueOf(it) }.getOrNull() }
                 ?: OverlayPosition.BOTTOM_LEFT,
             advertisementsEnabled = prefs[Keys.ADS_ENABLED] ?: true,
-            adRotationIntervalSeconds = prefs[Keys.AD_ROTATION_INTERVAL] ?: 30
+            adRotationIntervalSeconds = prefs[Keys.AD_ROTATION_INTERVAL] ?: 8
         )
     }
 

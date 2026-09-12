@@ -19,11 +19,14 @@ class TorneopalApiAdapter @Inject constructor(
     private val configurationPort: ConfigurationPort
 ) : GameDataPort {
 
-    override suspend fun getUpcomingGames(): Result<List<Game>> {
+    override suspend fun getUpcomingGames(): Result<List<Game>> =
+        getGamesForDate(LocalDate.now())
+
+    override suspend fun getGamesForDate(date: LocalDate): Result<List<Game>> {
         if (!configurationPort.isTorneopalEnabled()) return Result.success(MockData.games)
         return runCatching {
-            val today = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
-            apiService.getGames(today)?.games.orEmpty().map { TorneopalMapper.mapGame(it) }
+            val dateStr = date.format(DateTimeFormatter.ISO_LOCAL_DATE)
+            apiService.getGames(dateStr)?.games.orEmpty().map { TorneopalMapper.mapGame(it) }
         }
     }
 

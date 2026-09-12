@@ -54,6 +54,8 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.SyncDisabled
 import com.example.salibandystreamingapp.domain.model.Period
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -368,6 +370,25 @@ fun StreamingScreen(
                     Text("\uD83C\uDFAC", fontSize = 20.sp) // clapper board emoji
                 }
             }
+            // ── Manual score override toggle (Torneopal mode only) ───────
+            // Lets the operator fall back to fully manual scoring mid-stream
+            // if the Torneopal connection turns out to be unreliable,
+            // without needing to stop the stream and redo setup with
+            // Torneopal disabled. Hidden entirely outside Torneopal mode —
+            // scoring is already manual there.
+            if (uiState.torneopalEnabled) {
+                IconButton(onClick = viewModel::toggleManualScoreOverride) {
+                    Icon(
+                        if (uiState.manualScoreOverrideEnabled) Icons.Default.SyncDisabled else Icons.Default.Sync,
+                        contentDescription = if (uiState.manualScoreOverrideEnabled) {
+                            "Manuaalinen tulospäivitys käytössä — palaa Torneopal-tilaan"
+                        } else {
+                            "Ota manuaalinen tulospäivitys käyttöön (Torneopal-ongelmien varalta)"
+                        },
+                        tint = if (uiState.manualScoreOverrideEnabled) Color(0xFFFFC107) else Color.White
+                    )
+                }
+            }
             IconButton(onClick = onNavigateToOverlaySettings) {
                 Icon(Icons.Default.Settings, contentDescription = "Overlay settings", tint = Color.White)
             }
@@ -396,7 +417,14 @@ fun StreamingScreen(
                 game               = liveGame,
                 score              = score,
                 expanded           = uiState.scoreboardExpanded,
-                torneopalEnabled   = uiState.torneopalEnabled,
+                // Manual score override lets the operator suppress Torneopal's
+                // automatic scoreboard controls (score +/- and period +/-
+                // stay hidden while torneopalEnabled is true) without
+                // actually disabling Torneopal in Settings — so fold the
+                // override flag into the same parameter here, rather than
+                // threading a second boolean through every nested composable
+                // that already branches on torneopalEnabled.
+                torneopalEnabled   = uiState.torneopalEnabled && !uiState.manualScoreOverrideEnabled,
                 homeLogoUrl        = uiState.homeTeamLogoUrl,
                 awayLogoUrl        = uiState.awayTeamLogoUrl,
                 bgColor            = parseHexColor(uiState.scoreboardBgColor) ?: Color(0xCC000000),
@@ -426,46 +454,49 @@ fun StreamingScreen(
         // ── Layer 4b: manual goal tracker chip ──────────────────────────────
         // Phone-screen only — shows a collapsible player-picker for recording
         // goals manually. Not rendered into the YouTube stream.
-        if (uiState.homeRoster.isNotEmpty() || uiState.awayRoster.isNotEmpty() ||
-            !uiState.torneopalEnabled
-        ) {
-            GoalTrackerChip(
-                expanded           = uiState.goalTrackerExpanded,
-                selectionStep      = uiState.goalSelectionStep,
-                pendingScorer      = uiState.pendingGoalScorer,
-                pendingGoalIsHome  = uiState.pendingGoalIsHome,
-                homeRoster         = uiState.homeRoster,
-                awayRoster         = uiState.awayRoster,
-                onToggleExpanded   = viewModel::toggleGoalTracker,
-                onSelectScorer     = viewModel::selectGoalScorer,
-                onSelectPasser     = viewModel::selectGoalPasser,
-                onNoPasser         = viewModel::noGoalPasser,
-                onUnknownHomeGoal  = { viewModel.selectUnknownGoalScorer(isHome = true) },
-                onUnknownAwayGoal  = { viewModel.selectUnknownGoalScorer(isHome = false) },
-                onCancel           = viewModel::cancelGoalSelection,
-                modifier           = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(
-                        start  = 12.dp,
-                        end    = 12.dp,
-                        // No bottom bar to clear while picking a scorer — the
-                        // panel can drop almost to the screen edge, gaining
-                        // the vertical room it needs to show both rosters
-                        // without scrolling. When collapsed, clear the
-                        // stream-controls column (Layer 6): it grows an
-                        // extra row for the ad name cycle chip whenever more
-                        // than one ad is configured, so give the goal chip
-                        // more headroom in that case to avoid overlapping it.
-                        bottom = if (uiState.goalTrackerExpanded) {
-                            12.dp
-                        } else if (uiState.availableAds.size > 1) {
-                            190.dp
-                        } else {
-                            140.dp
-                        }
-                    )
-            )
-        }
+        //
+        // Always shown, regardless of whether a roster is loaded: even with
+        // an empty (or not-yet-fetched) player list, the operator must still
+        // be able to record a goal for an "unknown" scorer while streaming —
+        // GoalTrackerChip always offers a "?" button per team for exactly
+        // that, independent of how many named players it also lists.
+        GoalTrackerChip(
+            expanded           = uiState.goalTrackerExpanded,
+            selectionStep      = uiState.goalSelectionStep,
+            pendingScorer      = uiState.pendingGoalScorer,
+            pendingGoalIsHome  = uiState.pendingGoalIsHome,
+            homeRoster         = uiState.homeRoster,
+            awayRoster         = uiState.awayRoster,
+            onToggleExpanded   = viewModel::toggleGoalTracker,
+            onSelectScorer     = viewModel::selectGoalScorer,
+            onSelectPasser     = viewModel::selectGoalPasser,
+            onNoPasser         = viewModel::noGoalPasser,
+            onUnknownHomeGoal  = { viewModel.selectUnknownGoalScorer(isHome = true) },
+            onUnknownAwayGoal  = { viewModel.selectUnknownGoalScorer(isHome = false) },
+            onCancel           = viewModel::cancelGoalSelection,
+            goalPollActive     = uiState.goalPollActive,
+            modifier           = Modifier
+                .align(Alignment.BottomStart)
+                .padding(
+                    start  = 12.dp,
+                    end    = 12.dp,
+                    // No bottom bar to clear while picking a scorer — the
+                    // panel can drop almost to the screen edge, gaining
+                    // the vertical room it needs to show both rosters
+                    // without scrolling. When collapsed, clear the
+                    // stream-controls column (Layer 6): it grows an
+                    // extra row for the ad name cycle chip whenever more
+                    // than one ad is configured, so give the goal chip
+                    // more headroom in that case to avoid overlapping it.
+                    bottom = if (uiState.goalTrackerExpanded) {
+                        12.dp
+                    } else if (uiState.availableAds.size > 1) {
+                        190.dp
+                    } else {
+                        140.dp
+                    }
+                )
+        )
 
         // ── Layer 5: goal notification banner (phone screen only) ───────────
         if (uiState.goalBannerVisible) {
@@ -1062,6 +1093,11 @@ private fun GoalTrackerChip(
     onUnknownAwayGoal: () -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
+    /** True while the manual-override goal-detail poll is running — see
+     *  StreamingViewModel.toggleGoalDetailPoll(). Shows a small spinner on
+     *  the collapsed button instead of the ⚽ glyph so the operator can see
+     *  a poll is in progress, and can tap again to cancel it early. */
+    goalPollActive: Boolean = false,
 ) {
     val bgColor   = Color(0xDD000000)
     val textColor = Color.White
@@ -1072,7 +1108,14 @@ private fun GoalTrackerChip(
             onClick  = onToggleExpanded,
             modifier = modifier.size(44.dp)
         ) {
-            Text("⚽", fontSize = 20.sp)
+            if (goalPollActive) {
+                CircularProgressIndicator(
+                    modifier    = Modifier.size(20.dp),
+                    strokeWidth = 2.dp,
+                )
+            } else {
+                Text("⚽", fontSize = 20.sp)
+            }
         }
         return
     }
@@ -1107,20 +1150,23 @@ private fun GoalTrackerChip(
             Text(headerText, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
 
             // ── Scrollable player grid ────────────────────────────────────────
-            // During SELECTING_SCORER: show both teams.
-            // During SELECTING_PASSER: show only the scoring team (same-team constraint).
+            // During SELECTING_SCORER: show both teams — always, even with an
+            // empty roster, since every team section also carries the "?"
+            // unknown-scorer slot (see `slots` below) and that must stay
+            // reachable however few (or no) named players are loaded.
+            // During SELECTING_PASSER: show only the scoring team (same-team
+            // constraint); that team's roster is guaranteed non-empty here,
+            // since reaching this step required picking a named player from
+            // it in the first place (an unknown scorer skips this step).
             val visibleTeams: List<Pair<String, List<Player>>> = when (selectionStep) {
                 GoalSelectionStep.SELECTING_PASSER -> buildList {
                     when (pendingGoalIsHome) {
-                        true  -> if (homeRoster.isNotEmpty()) add("Koti" to homeRoster)
-                        false -> if (awayRoster.isNotEmpty()) add("Vieras" to awayRoster)
+                        true  -> add("Koti" to homeRoster)
+                        false -> add("Vieras" to awayRoster)
                         null  -> Unit
                     }
                 }
-                else -> buildList {
-                    if (homeRoster.isNotEmpty()) add("Koti" to homeRoster)
-                    if (awayRoster.isNotEmpty()) add("Vieras" to awayRoster)
-                }
+                else -> listOf("Koti" to homeRoster, "Vieras" to awayRoster)
             }
 
             Column(

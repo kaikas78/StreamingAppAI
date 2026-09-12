@@ -4,7 +4,7 @@ data class OverlayConfig(
     val scoreboardEnabled: Boolean = true,
     val scoreboardPosition: OverlayPosition = OverlayPosition.BOTTOM_LEFT,
     val advertisementsEnabled: Boolean = true,
-    val adRotationIntervalSeconds: Int = 30
+    val adRotationIntervalSeconds: Int = 8
 )
 
 enum class OverlayPosition {
