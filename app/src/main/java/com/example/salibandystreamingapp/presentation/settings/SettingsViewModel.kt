@@ -35,6 +35,8 @@ data class SettingsUiState(
     val newStreamKeyName: String = "",
     val torneopalApiKey: String = "",
     val torneopalEnabled: Boolean = true,
+    /** Torneopal `team_id` for this club's own team, e.g. "4758" — required so the game list can find your matches. */
+    val torneopalTeamId: String = "",
     // Scoreboard appearance
     val homeTeamLogoUrl: String = "",
     val awayTeamLogoUrl: String = "",
@@ -126,6 +128,7 @@ class SettingsViewModel @Inject constructor(
                     youtubeStreamKey        = configurationPort.getYouTubeStreamKey() ?: "",
                     torneopalApiKey         = configurationPort.getTorneopalApiKey() ?: "",
                     torneopalEnabled        = configurationPort.isTorneopalEnabled(),
+                    torneopalTeamId         = configurationPort.getTorneopalTeamId() ?: "",
                     homeTeamLogoUrl         = configurationPort.getHomeTeamLogoUrl(),
                     awayTeamLogoUrl         = configurationPort.getAwayTeamLogoUrl(),
                     scoreboardBgColor       = configurationPort.getScoreboardBgColor(),
@@ -302,6 +305,7 @@ class SettingsViewModel @Inject constructor(
     fun onYoutubeStreamKeyChange(key: String)            { _uiState.update { it.copy(youtubeStreamKey = key, isSaved = false) } }
     fun onTorneopalApiKeyChange(key: String)              { _uiState.update { it.copy(torneopalApiKey = key, isSaved = false) } }
     fun onTorneopalEnabledChange(enabled: Boolean)        { _uiState.update { it.copy(torneopalEnabled = enabled, isSaved = false) } }
+    fun onTorneopalTeamIdChange(teamId: String)           { _uiState.update { it.copy(torneopalTeamId = teamId, isSaved = false) } }
     fun onHomeTeamLogoUrlChange(url: String)              { _uiState.update { it.copy(homeTeamLogoUrl = url, isSaved = false) } }
     fun onAwayTeamLogoUrlChange(url: String)              { _uiState.update { it.copy(awayTeamLogoUrl = url, isSaved = false) } }
     fun onScoreboardBgColorChange(color: String)          { _uiState.update { it.copy(scoreboardBgColor = color, isSaved = false) } }
@@ -324,6 +328,7 @@ class SettingsViewModel @Inject constructor(
                 configurationPort.saveYouTubeStreamKey(youtubeStreamKey)
                 configurationPort.saveTorneopalApiKey(torneopalApiKey)
                 configurationPort.setTorneopalEnabled(torneopalEnabled)
+                configurationPort.saveTorneopalTeamId(torneopalTeamId)
                 configurationPort.saveHomeTeamLogoUrl(homeTeamLogoUrl)
                 configurationPort.saveAwayTeamLogoUrl(awayTeamLogoUrl)
                 configurationPort.saveScoreboardBgColor(scoreboardBgColor)

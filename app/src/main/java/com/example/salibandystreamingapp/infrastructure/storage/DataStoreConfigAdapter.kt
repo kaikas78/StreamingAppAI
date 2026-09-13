@@ -21,6 +21,7 @@ class DataStoreConfigAdapter @Inject constructor(
         val YOUTUBE_STREAM_KEY      = stringPreferencesKey("youtube_stream_key")
         val TORNEOPAL_API_KEY       = stringPreferencesKey("torneopal_api_key")
         val TORNEOPAL_ENABLED       = booleanPreferencesKey("torneopal_enabled")
+        val TORNEOPAL_TEAM_ID       = stringPreferencesKey("torneopal_team_id")
         val SCOREBOARD_ENABLED      = booleanPreferencesKey("scoreboard_enabled")
         val SCOREBOARD_POSITION     = stringPreferencesKey("scoreboard_position")
         val ADS_ENABLED             = booleanPreferencesKey("ads_enabled")
@@ -98,6 +99,13 @@ class DataStoreConfigAdapter @Inject constructor(
 
     override suspend fun setTorneopalEnabled(enabled: Boolean) {
         dataStore.edit { prefs -> prefs[Keys.TORNEOPAL_ENABLED] = enabled }
+    }
+
+    override suspend fun getTorneopalTeamId(): String? =
+        dataStore.data.first()[Keys.TORNEOPAL_TEAM_ID]
+
+    override suspend fun saveTorneopalTeamId(teamId: String) {
+        dataStore.edit { prefs -> prefs[Keys.TORNEOPAL_TEAM_ID] = teamId }
     }
 
     // ── Scoreboard appearance ─────────────────────────────────────────────

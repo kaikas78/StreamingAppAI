@@ -11,6 +11,14 @@ data class TeamDto(
     @SerialName("logo_url") val logoUrl: String? = null
 )
 
+/**
+ * Used only by `getGameDetail` currently. NOTE: this schema (flat fields,
+ * `id`/`home_team`/`away_team`) was never verified against Torneopal's real
+ * "Taso" API and is very likely wrong in the same way [MatchDto] used to be
+ * for the game list (see that file) — `getGameDetail`/`getLiveScore`/
+ * `getGoals` have not yet been tested against production and may need the
+ * same kind of rewrite once someone hits a broken game-detail/score screen.
+ */
 @Serializable
 data class GameDto(
     @SerialName("id") val id: String,
@@ -22,7 +30,3 @@ data class GameDto(
     @SerialName("status") val status: String? = null
 )
 
-@Serializable
-data class GamesResponse(
-    @SerialName("games") val games: List<GameDto> = emptyList()
-)

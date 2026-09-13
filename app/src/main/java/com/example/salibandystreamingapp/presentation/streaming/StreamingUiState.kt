@@ -74,6 +74,14 @@ data class StreamingUiState(
     val maxRoundTimeSeconds: Int = 1200,
     val roundDisplayVisible: Boolean = true,
     val clockVisible: Boolean = true,
+    /**
+     * Operator-triggered override, independent of [manualScoreOverrideEnabled]:
+     * when set, Torneopal's automatic game-clock corrections are ignored —
+     * the clock only moves via the local start/stop/+/- controls — while
+     * goals/score keep syncing from Torneopal as normal. For when the
+     * Torneopal-reported clock itself is wrong/laggy but the score is fine.
+     */
+    val manualClockOverrideEnabled: Boolean = false,
     // ── Instant Replay ────────────────────────────────────────────────────
     val isReplaying: Boolean = false,
     val replayProgress: Float = 0f,

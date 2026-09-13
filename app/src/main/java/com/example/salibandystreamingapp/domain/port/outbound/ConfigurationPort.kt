@@ -12,6 +12,14 @@ interface ConfigurationPort {
     suspend fun saveTorneopalApiKey(key: String)
     suspend fun isTorneopalEnabled(): Boolean
     suspend fun setTorneopalEnabled(enabled: Boolean)
+    /**
+     * The Torneopal `team_id` for this club's own team (e.g. "4758" for
+     * O2-Jyväskylä's U18 tytöt SM-sarja squad) — required for `getMatches`,
+     * since that's the only filter parameter this integration's api_key is
+     * authorized to use alone. Null/blank when not yet configured.
+     */
+    suspend fun getTorneopalTeamId(): String?
+    suspend fun saveTorneopalTeamId(teamId: String)
 
     // ── Scoreboard appearance ─────────────────────────────────────────────
     suspend fun getHomeTeamLogoUrl(): String

@@ -56,6 +56,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SyncDisabled
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.TimerOff
 import com.example.salibandystreamingapp.domain.model.Period
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -86,6 +88,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -363,13 +366,6 @@ fun StreamingScreen(
                     onClick   = viewModel::toggleAdVisibility,
                 )
             }
-            // ── Saved Replays toggle — browse/play clips saved from earlier
-            // instant replays, typically during an intermission. ───────────
-            if (uiState.savedReplays.isNotEmpty()) {
-                IconButton(onClick = viewModel::toggleSavedReplaysPanel) {
-                    Text("\uD83C\uDFAC", fontSize = 20.sp) // clapper board emoji
-                }
-            }
             // ── Manual score override toggle (Torneopal mode only) ───────
             // Lets the operator fall back to fully manual scoring mid-stream
             // if the Torneopal connection turns out to be unreliable,
@@ -387,6 +383,35 @@ fun StreamingScreen(
                         },
                         tint = if (uiState.manualScoreOverrideEnabled) Color(0xFFFFC107) else Color.White
                     )
+                }
+            }
+            // ── Manual game-clock override toggle (Torneopal mode only) ──
+            // Independent of the score override above: lets the operator
+            // keep automatic Torneopal scoring while taking the game clock
+            // fully under manual control, for when the Torneopal-reported
+            // clock itself is wrong or laggy but the score is fine.
+            if (uiState.torneopalEnabled) {
+                IconButton(onClick = viewModel::toggleManualClockOverride) {
+                    Icon(
+                        if (uiState.manualClockOverrideEnabled) Icons.Default.TimerOff else Icons.Default.Timer,
+                        contentDescription = if (uiState.manualClockOverrideEnabled) {
+                            "Manuaalinen kello käytössä — palaa Torneopal-kelloon"
+                        } else {
+                            "Ota manuaalinen kello käyttöön (Torneopal-kellon ongelmien varalta)"
+                        },
+                        tint = if (uiState.manualClockOverrideEnabled) Color(0xFFFFC107) else Color.White
+                    )
+                }
+            }
+            // ── Saved Replays toggle — browse/play clips saved from earlier
+            // instant replays, typically during an intermission. Deliberately
+            // placed here, right next to Settings and away from the clock
+            // start/stop button, after it turned out to sit close enough to
+            // the clock toggle to get tapped by mistake while starting/
+            // stopping the game clock mid-stream. ───────────────────────────
+            if (uiState.savedReplays.isNotEmpty()) {
+                IconButton(onClick = viewModel::toggleSavedReplaysPanel) {
+                    Text("\uD83C\uDFAC", fontSize = 20.sp) // clapper board emoji
                 }
             }
             IconButton(onClick = onNavigateToOverlaySettings) {
@@ -1699,7 +1724,12 @@ private fun ExpandedScoreboardChip(
                                 keyboardType = KeyboardType.Number,
                                 imeAction    = ImeAction.Next
                             ),
-                            modifier = Modifier.weight(1f)
+                            // Clear the pre-filled current time as soon as this
+                            // field is tapped, so entering a new value never
+                            // requires deleting the old one first.
+                            modifier = Modifier
+                                .weight(1f)
+                                .onFocusChanged { if (it.isFocused) minutesInput = "" }
                         )
                         Text(
                             ":",
@@ -1721,7 +1751,10 @@ private fun ExpandedScoreboardChip(
                                 imeAction    = ImeAction.Done
                             ),
                             keyboardActions = KeyboardActions(onDone = { confirmClockEdit() }),
-                            modifier = Modifier.weight(1f)
+                            // Same clear-on-focus behavior as the minutes field above.
+                            modifier = Modifier
+                                .weight(1f)
+                                .onFocusChanged { if (it.isFocused) secondsInput = "" }
                         )
                     }
                     if (clockInputErr) {

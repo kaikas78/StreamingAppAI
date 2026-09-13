@@ -337,6 +337,24 @@ fun SettingsScreen(
                 }
             )
 
+            Spacer(Modifier.height(12.dp))
+
+            OutlinedTextField(
+                value = uiState.torneopalTeamId,
+                onValueChange = { viewModel.onTorneopalTeamIdChange(it) },
+                label = { Text("Team ID") },
+                supportingText = {
+                    Text(
+                        "Your own team's Torneopal team_id, e.g. \"4758\". Find it in the " +
+                            "team's tulospalvelu.salibandy.fi URL (team/<id>/info). Required " +
+                            "for the game list to find your matches."
+                    )
+                },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = uiState.torneopalEnabled,
+                singleLine = true
+            )
+
             Spacer(Modifier.height(24.dp))
             HorizontalDivider()
             Spacer(Modifier.height(24.dp))

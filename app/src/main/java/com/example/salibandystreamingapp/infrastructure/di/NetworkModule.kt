@@ -24,7 +24,11 @@ import javax.inject.Singleton
 @InstallIn(SingletonComponent::class)
 object NetworkModule {
 
-    private const val TORNEOPAL_BASE_URL = "https://salibandy-api.torneopal.fi/taso/rest/"
+    // Confirmed by live testing (Sept 2026): the ".fi" host returns
+    // structurally valid-looking API error envelopes for bad calls, but a
+    // *successful* getMatches call only works against ".net" — the host the
+    // production tulospalvelu.salibandy.fi site itself calls.
+    private const val TORNEOPAL_BASE_URL = "https://salibandy-api.torneopal.net/taso/rest/"
 
     @Provides
     @Singleton

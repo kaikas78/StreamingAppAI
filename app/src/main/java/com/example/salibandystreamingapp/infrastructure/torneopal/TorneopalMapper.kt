@@ -10,10 +10,14 @@ import com.example.salibandystreamingapp.domain.model.Team
 import com.example.salibandystreamingapp.domain.model.TeamId
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.GameDto
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.GoalEventDto
+import com.example.salibandystreamingapp.infrastructure.torneopal.dto.MatchDto
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.RosterPlayerDto
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.ScoreDto
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.TeamDto
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.TeamRosterDto
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
 
 object TorneopalMapper {
 
@@ -33,6 +37,40 @@ object TorneopalMapper {
         tournamentName = dto.tournamentName ?: ""
     )
 
+    /** Finland-only league, so matches are always scheduled in Helsinki local time. */
+    private val HELSINKI_ZONE = ZoneId.of("Europe/Helsinki")
+
+    /** Maps a [MatchDto] from the real `getMatches` API into a domain [Game]. */
+    fun mapMatch(dto: MatchDto): Game {
+        val start = runCatching {
+            LocalDate.parse(dto.date).atTime(LocalTime.parse(dto.time))
+                .atZone(HELSINKI_ZONE)
+                .toInstant()
+                .toEpochMilli()
+        }.getOrDefault(0L)
+
+        return Game(
+            id = GameId(dto.matchId),
+            homeTeam = Team(
+                id = TeamId(dto.teamAId),
+                name = dto.teamAName,
+                shortName = dto.teamAAbbrevation?.takeIf { it.isNotBlank() }
+                    ?: dto.teamAName.take(3).uppercase(),
+                logoUri = dto.clubACrest
+            ),
+            awayTeam = Team(
+                id = TeamId(dto.teamBId),
+                name = dto.teamBName,
+                shortName = dto.teamBAbbrevation?.takeIf { it.isNotBlank() }
+                    ?: dto.teamBName.take(3).uppercase(),
+                logoUri = dto.clubBCrest
+            ),
+            scheduledStart = start,
+            venue = dto.venueName ?: "",
+            tournamentName = dto.competitionName ?: ""
+        )
+    }
+
     fun mapScore(dto: ScoreDto): Score = Score(
         homeGoals = dto.homeGoals,
         awayGoals = dto.awayGoals,
@@ -40,6 +78,53 @@ object TorneopalMapper {
         gameTimeSeconds = dto.gameTimeSeconds,
         fetchedAt = dto.fetchedAt
     )
+
+    /**
+     * Maps a [MatchDto] (as returned by `getMatches`, the same call the game
+     * list uses) into a [Score]. Real Torneopal has no separate "live score"
+     * endpoint that this integration could find — the running score is just
+     * another field on the same match object the game list already fetches,
+     * so live polling re-fetches `getMatches` and picks the match out by id.
+     *
+     * The "Fixture" (not started) and "Played" (finished, using `fs_A`/`fs_B`)
+     * branches are confirmed against real data. The in-progress branch
+     * (`live_A`/`live_B`/`live_period`) is a best-effort guess at the real
+     * field meanings — no match was actually in progress while this was
+     * tested against production, so verify it against a real live game
+     * before trusting the in-game score/period display.
+     */
+    fun mapMatchToScore(dto: MatchDto): Score {
+        val (homeGoals, awayGoals, period) = when (dto.status) {
+            "Fixture" -> Triple(0, 0, Period.NotStarted)
+            "Played", "Walkover" -> Triple(
+                dto.finalScoreA?.toIntOrNull() ?: 0,
+                dto.finalScoreB?.toIntOrNull() ?: 0,
+                Period.Finished
+            )
+            else -> {
+                val periodNumber = dto.livePeriod?.toIntOrNull()?.takeIf { it > 0 }
+                Triple(
+                    dto.liveA?.toIntOrNull() ?: dto.finalScoreA?.toIntOrNull() ?: 0,
+                    dto.liveB?.toIntOrNull() ?: dto.finalScoreB?.toIntOrNull() ?: 0,
+                    if (periodNumber != null) Period.InProgress(periodNumber) else Period.NotStarted
+                )
+            }
+        }
+        return Score(
+            homeGoals = homeGoals,
+            awayGoals = awayGoals,
+            period = period,
+            gameTimeSeconds = parseMmSsToSeconds(dto.liveTime),
+            fetchedAt = System.currentTimeMillis()
+        )
+    }
+
+    private fun parseMmSsToSeconds(value: String?): Int {
+        if (value.isNullOrBlank()) return 0
+        val parts = value.split(":")
+        if (parts.size != 2) return 0
+        return runCatching { parts[0].toInt() * 60 + parts[1].toInt() }.getOrDefault(0)
+    }
 
     fun mapGoalEvent(dto: GoalEventDto): GoalEvent = GoalEvent(
         scorer = Player(dto.scorer.number, dto.scorer.name),
@@ -50,16 +135,42 @@ object TorneopalMapper {
         gameTimeSeconds = dto.gameTimeSeconds,
     )
 
-    /** Maps a single roster entry. Missing shirt number defaults to 0 rather than failing. */
+    /**
+     * Maps a single roster entry. `shirt_number` comes back from the real API
+     * as a JSON string (e.g. `"7"`), not a bare number — parsed defensively
+     * with `toIntOrNull()` so an unexpected format defaults to 0 rather than
+     * failing the whole roster.
+     */
     fun mapRosterPlayer(dto: RosterPlayerDto): Player = Player(
-        number = dto.shirtNumber ?: 0,
+        number = dto.shirtNumber?.toIntOrNull() ?: 0,
         name = listOfNotNull(dto.firstName, dto.lastName)
             .joinToString(" ")
             .trim()
     )
 
-    /** Maps a `getTeam` roster response into the ordered list of players. */
-    fun mapRoster(dto: TeamRosterDto): List<Player> = dto.players.map(::mapRosterPlayer)
+    /**
+     * Maps a `getTeam` roster response into the ordered list of CURRENT
+     * players. A real response includes every player who was ever on the
+     * team (past seasons included), so [isCurrentRosterPlayer] filters out
+     * anyone marked removed or inactive before mapping — without this, the
+     * roster CSV would come out padded with players who left the team.
+     */
+    fun mapRoster(dto: TeamRosterDto): List<Player> =
+        dto.players.filter(::isCurrentRosterPlayer).map(::mapRosterPlayer)
+
+    /**
+     * A player counts as still on the roster when they haven't been marked
+     * `inactive` and their `removed` date is empty or the API's "not set"
+     * sentinel `0000-00-00 00:00:00` — confirmed against real data, where a
+     * team's full player list includes past-season players with a real
+     * `removed` timestamp.
+     */
+    private fun isCurrentRosterPlayer(dto: RosterPlayerDto): Boolean {
+        val removedDate = dto.removed?.trim()
+        val wasRemoved = !removedDate.isNullOrEmpty() && removedDate != "0000-00-00 00:00:00"
+        val isInactive = dto.inactive == "1"
+        return !wasRemoved && !isInactive
+    }
 
     private fun mapPeriod(periodNumber: Int, status: String?): Period = when {
         status == "finished" -> Period.Finished

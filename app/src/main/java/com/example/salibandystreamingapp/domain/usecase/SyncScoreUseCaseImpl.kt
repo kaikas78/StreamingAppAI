@@ -22,4 +22,7 @@ class SyncScoreUseCaseImpl @Inject constructor(
             delay(intervalSeconds * 1000L)
         }
     }
+
+    override suspend fun fetchOnce(gameId: GameId): Result<Score> =
+        gameDataPort.getLiveScore(gameId)
 }
