@@ -9,7 +9,7 @@ import com.example.salibandystreamingapp.domain.model.Score
 import com.example.salibandystreamingapp.domain.model.Team
 import com.example.salibandystreamingapp.domain.model.TeamId
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.GameDto
-import com.example.salibandystreamingapp.infrastructure.torneopal.dto.GoalEventDto
+import com.example.salibandystreamingapp.infrastructure.torneopal.dto.MatchEventDto
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.MatchDto
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.RosterPlayerDto
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.ScoreDto
@@ -126,13 +126,29 @@ object TorneopalMapper {
         return runCatching { parts[0].toInt() * 60 + parts[1].toInt() }.getOrDefault(0)
     }
 
-    fun mapGoalEvent(dto: GoalEventDto): GoalEvent = GoalEvent(
-        scorer = Player(dto.scorer.number, dto.scorer.name),
-        assist = dto.assist?.let { Player(it.number, it.name) },
-        homeGoals = dto.homeGoals,
-        awayGoals = dto.awayGoals,
-        period = mapPeriod(dto.period, null),
-        gameTimeSeconds = dto.gameTimeSeconds,
+    /**
+     * Builds a [GoalEvent] from a "maali" (goal) [MatchEventDto] and its
+     * paired "syotto" (assist) event, if any — see
+     * [com.example.salibandystreamingapp.infrastructure.torneopal.dto.MatchEventDto]'s
+     * KDoc for how the two are found and correlated within `match.events`.
+     * [scoreA]/[scoreB] and [shirtNumber] all come back from the real API as
+     * strings (and, for the score fields, sometimes as bare numbers instead —
+     * see that same KDoc) so every numeric field here is parsed defensively
+     * with `toIntOrNull()` rather than trusted to always be present/well-formed.
+     */
+    fun mapGoalEvent(goal: MatchEventDto, assist: MatchEventDto?): GoalEvent = GoalEvent(
+        scorer = Player(
+            number = goal.shirtNumber?.toIntOrNull() ?: 0,
+            name = goal.playerName.orEmpty(),
+        ),
+        assist = assist?.playerName?.takeIf { it.isNotBlank() }?.let { name ->
+            Player(assist.shirtNumber?.toIntOrNull() ?: 0, name)
+        },
+        homeGoals = goal.scoreA?.toIntOrNull() ?: 0,
+        awayGoals = goal.scoreB?.toIntOrNull() ?: 0,
+        period = goal.period?.toIntOrNull()?.takeIf { it > 0 }
+            ?.let { Period.InProgress(it) } ?: Period.NotStarted,
+        gameTimeSeconds = parseMmSsToSeconds(goal.time),
     )
 
     /**

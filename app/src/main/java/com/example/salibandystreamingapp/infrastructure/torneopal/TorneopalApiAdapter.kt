@@ -110,9 +110,15 @@ class TorneopalApiAdapter @Inject constructor(
         // When Torneopal is disabled there is no API to query — return null (no player info).
         if (!configurationPort.isTorneopalEnabled()) return Result.success(null)
         return runCatching {
-            apiService.getGoals(gameId.value)?.goals.orEmpty()
-                .lastOrNull()
-                ?.let { TorneopalMapper.mapGoalEvent(it) }
+            // There is no dedicated "goals" endpoint on the real API (see
+            // getMatch's KDoc) — goal events live inside the match's full
+            // event log, one "maali" entry per goal, each optionally
+            // followed by a "syotto" (assist) entry pointing back at it via
+            // connected_event_id.
+            val events = apiService.getMatch(gameId.value)?.match?.events.orEmpty()
+            val lastGoal = events.lastOrNull { it.code == "maali" } ?: return@runCatching null
+            val assist = events.firstOrNull { it.code == "syotto" && it.connectedEventId == lastGoal.eventId }
+            TorneopalMapper.mapGoalEvent(lastGoal, assist)
         }
     }
 
@@ -120,31 +126,31 @@ class TorneopalApiAdapter @Inject constructor(
         if (!configurationPort.isTorneopalEnabled()) {
             return Result.success(MockData.roster(teamId))
         }
-
-        // getTeam's real response nests the roster one level deeper than the
-        // old code assumed — {"call":..., "team": {..., "players": [...]}} —
-        // so unwrap ".team" here rather than treating the top-level response
-        // itself as the roster.
-        val keyedResult = runCatching {
+        return runCatching {
+            // getTeam's real response nests the roster one level deeper than
+            // the old code assumed — {"call":..., "team": {..., "players": [...]}}
+            // — so unwrap ".team" here rather than treating the top-level
+            // response itself as the roster.
+            //
+            // NOTE on opponent rosters: this api_key only authorizes our own
+            // club's teams (see getTeam's KDoc) — any other club's team_id
+            // gets rejected. A key-less fallback was tried and reverted: it
+            // looked promising because the public tulospalvelu.salibandy.fi
+            // results site itself calls getTeam with no api_key and gets a
+            // normal response — but confirmed by direct testing (September
+            // 2026), Torneopal's Cloudflare-based edge protection blocks ANY
+            // key-less getTeam request outright (a hard "blocked" page, not
+            // an app-level rejection) — including for our OWN team_id, not
+            // just foreign ones. That's an edge/WAF rule a native HTTP client
+            // cannot satisfy (it's not a browser-only CORS restriction, which
+            // was the original, wrong theory), so there's no working
+            // automatic path to an opponent's roster via this API. Fetching
+            // one still works manually (ask for it and it gets scraped from
+            // the public results site instead) — see chat history.
             val dto = apiService.getTeam(teamId.value)?.team
-                ?: throw IllegalStateException("No roster data for team ${teamId.value}")
+                ?: return Result.failure(IllegalStateException("No roster data for team ${teamId.value}"))
             TorneopalMapper.mapRoster(dto)
         }
-        if (keyedResult.isSuccess) return keyedResult
-
-        // Our api_key only authorizes our own club's teams — Torneopal
-        // rejects it for any other club's team_id, which is exactly the
-        // case for an opponent's roster (confirmed by live testing). The
-        // public tulospalvelu.salibandy.fi results site fetches ANY team's
-        // roster, including opponents, with no api_key at all, so retry the
-        // same call that way before giving up — this is what lets opponent
-        // rosters be fetched automatically too, not just our own teams'.
-        val noAuthResult = runCatching {
-            val dto = apiService.getTeamNoAuth(teamId.value)?.team
-                ?: throw IllegalStateException("No roster data for team ${teamId.value}")
-            TorneopalMapper.mapRoster(dto)
-        }
-        return if (noAuthResult.isSuccess) noAuthResult else keyedResult
     }
 
     // ── Mock data used when Torneopal is disabled ──────────────────────────

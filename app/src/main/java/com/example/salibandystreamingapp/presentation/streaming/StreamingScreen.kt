@@ -352,13 +352,6 @@ fun StreamingScreen(
                     )
                 }
             }
-            // ── Replay button ────────────────────────────────────────────
-            ReplayButton(
-                isLive      = uiState.streamStatus is StreamStatus.Live,
-                isReplaying = uiState.isReplaying,
-                progress    = uiState.replayProgress,
-                onClick     = viewModel::triggerReplay,
-            )
             // ── Advertisement show/hide toggle (icon only, mirrors Replay) ──
             if (uiState.availableAds.isNotEmpty()) {
                 AdToggleButton(
@@ -415,6 +408,19 @@ fun StreamingScreen(
                     Text("\uD83C\uDFAC", fontSize = 20.sp) // clapper board emoji
                 }
             }
+            // ── Replay button — fires (and saves) an instant replay into the
+            // live stream. Moved here, next to Settings and away from the
+            // clock start/stop button: it used to sit immediately after the
+            // clock toggle, which was easy to hit by mistake while starting/
+            // stopping the game clock — and a mis-tap here is worse than a
+            // mis-tap on Saved Replays, since it actually cuts live video to
+            // a replay clip. ──────────────────────────────────────────────
+            ReplayButton(
+                isLive      = uiState.streamStatus is StreamStatus.Live,
+                isReplaying = uiState.isReplaying,
+                progress    = uiState.replayProgress,
+                onClick     = viewModel::triggerReplay,
+            )
             IconButton(onClick = onNavigateToOverlaySettings) {
                 Icon(Icons.Default.Settings, contentDescription = "Overlay settings", tint = Color.White)
             }

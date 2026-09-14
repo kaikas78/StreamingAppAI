@@ -1,12 +1,11 @@
 package com.example.salibandystreamingapp.infrastructure.torneopal
 
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.GameDto
-import com.example.salibandystreamingapp.infrastructure.torneopal.dto.GoalsResponse
+import com.example.salibandystreamingapp.infrastructure.torneopal.dto.MatchDetailResponse
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.MatchesResponse
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.ScoreDto
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.TeamDetailResponse
 import retrofit2.http.GET
-import retrofit2.http.Headers
 import retrofit2.http.Path
 import retrofit2.http.Query
 
@@ -28,9 +27,19 @@ interface TorneopalApiService {
     @GET("games/{gameId}/score")
     suspend fun getLiveScore(@Path("gameId") gameId: String): ScoreDto?
 
-    /** Returns all goal events for a game in chronological order (latest last). */
-    @GET("games/{gameId}/goals")
-    suspend fun getGoals(@Path("gameId") gameId: String): GoalsResponse?
+    /**
+     * Returns full match detail — including the complete event log under
+     * `match.events` (goals, assists, substitutions, etc.) — via the real
+     * Torneopal `getMatch` call. Replaces a guessed `games/{gameId}/goals`
+     * REST endpoint that doesn't exist on the real API (confirmed by live
+     * testing, same failure mode "team"/"games" had before those were
+     * fixed): calling it returned `{"call":{"status":"error","error":"Unkown
+     * method"}}`, which is why the goal-scorer banner never actually showed
+     * a name. See [com.example.salibandystreamingapp.infrastructure.torneopal.dto.MatchEventDto]
+     * for how a goal (and its assist, if any) are found within `events`.
+     */
+    @GET("getMatch")
+    suspend fun getMatch(@Query("match_id") matchId: String): MatchDetailResponse?
 
     /**
      * Returns a team's full player history (not just the current roster —
@@ -44,32 +53,6 @@ interface TorneopalApiService {
      */
     @GET("getTeam")
     suspend fun getTeam(
-        @Query("team_id") teamId: String,
-        @Query("roster") roster: String = "current",
-    ): TeamDetailResponse?
-
-    /**
-     * Same call as [getTeam], but marked (via the `X-Torneopal-Skip-Api-Key`
-     * header — stripped and acted on by [TorneopalAuthInterceptor], never
-     * actually sent over the wire) to go out with NO api_key at all.
-     *
-     * Confirmed by live testing (September 2026, against a real match day):
-     * this app's api_key is scoped to our own club (see [getTeam]'s KDoc) and
-     * Torneopal rejects it outright for any other club's team_id — exactly
-     * the case for an opponent's roster, which is why automatic opponent
-     * roster fetching kept failing. Watching the public tulospalvelu.salibandy.fi
-     * results site's own network traffic while it displayed an opposing
-     * team's roster showed it calling this exact `getTeam` endpoint with no
-     * api_key at all and getting back a normal HTTP 200 roster response —
-     * for a team_id outside our club, which our own keyed call cannot read.
-     * [TorneopalApiAdapter.getTeamRoster] tries the keyed [getTeam] call
-     * first (verified to work for our own teams) and falls back to this
-     * key-less call so opponent rosters can be fetched too, the same way the
-     * public results site itself does it.
-     */
-    @Headers("X-Torneopal-Skip-Api-Key: 1")
-    @GET("getTeam")
-    suspend fun getTeamNoAuth(
         @Query("team_id") teamId: String,
         @Query("roster") roster: String = "current",
     ): TeamDetailResponse?
