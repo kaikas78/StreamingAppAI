@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayArrow as PlayIcon
@@ -427,9 +428,11 @@ fun StreamingScreen(
             SavedReplaysPanel(
                 replays  = uiState.savedReplays,
                 isLive   = uiState.streamStatus is StreamStatus.Live,
-                onPlay    = viewModel::playSavedReplay,
-                onPlayAll = viewModel::playAllSavedReplays,
-                onClose   = viewModel::toggleSavedReplaysPanel,
+                onPlay           = viewModel::playSavedReplay,
+                onPlayAll        = viewModel::playAllSavedReplays,
+                onPlayPeriod     = viewModel::playAllSavedReplaysForPeriod,
+                onDelete         = viewModel::deleteSavedReplay,
+                onClose          = viewModel::toggleSavedReplaysPanel,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = 56.dp, end = 12.dp)
@@ -1003,11 +1006,40 @@ private fun SavedReplaysPanel(
     isLive: Boolean,
     onPlay: (SavedReplay) -> Unit,
     onPlayAll: () -> Unit,
+    onPlayPeriod: (Int) -> Unit,
+    onDelete: (SavedReplay) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val bgColor   = Color(0xDD000000)
     val textColor = Color.White
+
+    // Clips grouped under a header per game period (era) so a long game's
+    // saved replays don't turn into one undifferentiated list — periods are
+    // shown in play order (1, 2, 3, ...), with clips of unknown period
+    // (SavedReplay.periodNumber == null, e.g. recovered after a process
+    // restart) grouped last under "Muut". Each group keeps the overall
+    // list's own order (most recent first) internally.
+    val groupedByPeriod = replays.groupBy { it.periodNumber }
+    val orderedPeriodKeys = groupedByPeriod.keys.sortedWith(nullsLast())
+
+    // Pending delete needs a confirmation tap first — this list is used
+    // live, mid-broadcast, so an accidental tap should never silently
+    // destroy a clip.
+    var pendingDelete by remember { mutableStateOf<SavedReplay?>(null) }
+    pendingDelete?.let { replay ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title   = { Text("Poista tallenne?") },
+            text    = { Text("Poistetaanko \"${replay.label}\"? Tätä ei voi perua.") },
+            confirmButton = {
+                Button(onClick = { onDelete(replay); pendingDelete = null }) { Text("Poista") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("Peruuta") }
+            }
+        )
+    }
 
     Column(
         modifier = modifier
@@ -1052,32 +1084,70 @@ private fun SavedReplaysPanel(
             modifier = Modifier
                 .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            for (replay in replays) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(replay.label, color = textColor, fontSize = 13.sp, maxLines = 1)
-                        Text(
-                            formatReplayDuration(replay.durationMs),
-                            color = textColor.copy(alpha = 0.6f),
-                            fontSize = 10.sp,
-                        )
-                    }
-                    FilledTonalIconButton(
-                        onClick  = { onPlay(replay) },
-                        enabled  = isLive,
-                        modifier = Modifier.size(32.dp)
+            for (periodKey in orderedPeriodKeys) {
+                val periodReplays = groupedByPeriod.getValue(periodKey)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            Icons.Default.PlayArrow,
-                            contentDescription = "Play \"${replay.label}\" into the stream",
-                            modifier = Modifier.size(18.dp)
+                        Text(
+                            if (periodKey != null) "$periodKey. erä" else "Muut",
+                            color      = textColor.copy(alpha = 0.85f),
+                            fontSize   = 11.sp,
+                            fontWeight = FontWeight.Bold,
                         )
+                        if (periodKey != null && periodReplays.size > 1) {
+                            TextButton(
+                                onClick  = { onPlayPeriod(periodKey) },
+                                enabled  = isLive,
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Text(" Toista erä", fontSize = 11.sp)
+                            }
+                        }
+                    }
+                    for (replay in periodReplays) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(replay.label, color = textColor, fontSize = 13.sp, maxLines = 1)
+                                Text(
+                                    formatReplayDuration(replay.durationMs),
+                                    color = textColor.copy(alpha = 0.6f),
+                                    fontSize = 10.sp,
+                                )
+                            }
+                            FilledTonalIconButton(
+                                onClick  = { onPlay(replay) },
+                                enabled  = isLive,
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.PlayArrow,
+                                    contentDescription = "Play \"${replay.label}\" into the stream",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick  = { pendingDelete = replay },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = "Delete \"${replay.label}\"",
+                                    tint = textColor.copy(alpha = 0.8f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }

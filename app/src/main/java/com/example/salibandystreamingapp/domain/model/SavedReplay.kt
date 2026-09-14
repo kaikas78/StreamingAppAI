@@ -13,4 +13,14 @@ data class SavedReplay(
     val durationMs: Long,
     /** Shown in the Saved Replays list, e.g. "Replay 3". */
     val label: String,
+    /**
+     * Which game period (era) this clip was captured during, e.g. 1, 2, 3 —
+     * null when that wasn't known at capture time (game clock not in a
+     * numbered period), or when the entry was rebuilt from a leftover file
+     * on disk after a process restart (see
+     * MediaMuxerReplayStorage.ensureIndexLoaded(), which only has the file
+     * itself to go on). Used to group the Saved Replays list by period and
+     * to offer "play all from this period".
+     */
+    val periodNumber: Int? = null,
 )

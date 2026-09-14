@@ -61,6 +61,7 @@ class MediaMuxerReplayStorage @Inject constructor(
         width: Int,
         height: Int,
         label: String,
+        periodNumber: Int?,
     ): Result<SavedReplay> = withContext(Dispatchers.IO) {
         runCatching {
             require(videoPackets.isNotEmpty()) { "No video packets to save" }
@@ -101,6 +102,7 @@ class MediaMuxerReplayStorage @Inject constructor(
                 createdAtMs = System.currentTimeMillis(),
                 durationMs = durationMs,
                 label = label,
+                periodNumber = periodNumber,
             )
             ensureIndexLoaded()
             index.add(0, saved)

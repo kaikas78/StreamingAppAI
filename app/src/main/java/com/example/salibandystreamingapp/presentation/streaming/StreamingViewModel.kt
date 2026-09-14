@@ -1218,6 +1218,27 @@ class StreamingViewModel @Inject constructor(
         if (_uiState.value.streamStatus !is StreamStatus.Live) return
 
         val queue = _uiState.value.savedReplays.sortedBy { it.createdAtMs }
+        playReplayQueue(queue)
+    }
+
+    /**
+     * Same as [playAllSavedReplays], but limited to the clips captured
+     * during [periodNumber] — e.g. to fill just that intermission with the
+     * period's own highlights instead of the whole game's reel. Clips with
+     * no known period (see [SavedReplay.periodNumber]) are never included.
+     */
+    fun playAllSavedReplaysForPeriod(periodNumber: Int) {
+        if (isReplayingFlag) return
+        if (_uiState.value.streamStatus !is StreamStatus.Live) return
+
+        val queue = _uiState.value.savedReplays
+            .filter { it.periodNumber == periodNumber }
+            .sortedBy { it.createdAtMs }
+        playReplayQueue(queue)
+    }
+
+    /** Shared queue-runner for [playAllSavedReplays] and [playAllSavedReplaysForPeriod]. */
+    private fun playReplayQueue(queue: List<SavedReplay>) {
         if (queue.isEmpty()) return
 
         replayJob?.cancel()
@@ -1342,9 +1363,33 @@ class StreamingViewModel @Inject constructor(
             // Matches what StartStreamUseCase always configures the encoder with.
             val resolution = EncoderConfig().resolution
             val label = "Replay ${_uiState.value.savedReplays.size + 1}"
-            replayStoragePort.saveReplay(videoPackets, sps, pps, resolution.width, resolution.height, label)
+            // Tag the clip with the period (erä) it was captured in, so the
+            // Saved Replays panel can group clips by period and offer
+            // "play all from this period" — null when the clock isn't
+            // currently in a numbered period (e.g. before the game starts).
+            val periodNumber = (_uiState.value.currentScore?.period as? Period.InProgress)?.number
+            replayStoragePort.saveReplay(
+                videoPackets, sps, pps, resolution.width, resolution.height, label, periodNumber
+            )
                 .onSuccess { saved ->
                     _uiState.update { it.copy(savedReplays = listOf(saved) + it.savedReplays) }
+                }
+        }
+    }
+
+    /**
+     * Deletes a saved replay's file and removes it from the Saved Replays
+     * list. Leaves the list untouched on failure (e.g. the file was already
+     * gone) rather than optimistically dropping it, so the UI never shows a
+     * "deleted" item that's actually still there.
+     */
+    fun deleteSavedReplay(replay: SavedReplay) {
+        viewModelScope.launch {
+            replayStoragePort.deleteReplay(replay)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(savedReplays = it.savedReplays.filterNot { saved -> saved.id == replay.id })
+                    }
                 }
         }
     }

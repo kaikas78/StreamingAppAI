@@ -25,6 +25,7 @@ interface ReplayStoragePort {
         width: Int,
         height: Int,
         label: String,
+        periodNumber: Int? = null,
     ): Result<SavedReplay>
 
     /** All replays saved so far this app session, most recent first. */
