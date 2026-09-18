@@ -171,7 +171,7 @@ class ScoreboardRenderer(
             val textY      = midY + periodLabelPaint.textSize / 3f
 
             val periodText = if (showRound) periodLabel(state.score.period) else ""
-            val clockText  = if (showClock) formatClock(state.score.gameTimeSeconds) else ""
+            val clockText  = if (showClock) formatClock(displayClockSeconds(state)) else ""
 
             when {
                 periodText.isNotEmpty() && clockText.isNotEmpty() -> {
@@ -209,6 +209,19 @@ class ScoreboardRenderer(
     private fun formatClock(totalSeconds: Int): String {
         val s = totalSeconds.coerceAtLeast(0)
         return "%d:%02d".format(s / 60, s % 60)
+    }
+
+    /**
+     * [ScoreboardState.score]'s gameTimeSeconds is always per-erä elapsed
+     * time (0..maxRoundTimeSeconds) — see [com.example.salibandystreamingapp.infrastructure.torneopal.TorneopalMapper].
+     * When [ScoreboardState.showTotalGameClock] is on, add back the time
+     * from every completed prior erä so the broadcast overlay shows the
+     * same cumulative total Torneopal itself reports.
+     */
+    private fun displayClockSeconds(state: ScoreboardState): Int {
+        if (!state.showTotalGameClock) return state.score.gameTimeSeconds
+        val periodNumber = (state.score.period as? Period.InProgress)?.number ?: 1
+        return state.score.gameTimeSeconds + (periodNumber - 1).coerceAtLeast(0) * state.maxRoundTimeSeconds
     }
 
     /**

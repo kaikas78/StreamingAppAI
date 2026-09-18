@@ -91,7 +91,11 @@ class TorneopalApiAdapter @Inject constructor(
             val match = apiService.getMatches(teamId)?.matches.orEmpty()
                 .find { it.matchId == gameId.value }
                 ?: return Result.failure(IllegalStateException("No score data for game ${gameId.value}"))
-            TorneopalMapper.mapMatchToScore(match)
+            // liveTime from Torneopal is cumulative game time, not per-erä —
+            // pass the currently configured max round time so the mapper can
+            // convert it into 0..maxRoundSeconds within the current erä.
+            val maxRoundSeconds = configurationPort.getMaxRoundTimeMinutes() * 60
+            TorneopalMapper.mapMatchToScore(match, maxRoundSeconds)
         }
     }
 

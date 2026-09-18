@@ -1,6 +1,8 @@
 package com.example.salibandystreamingapp.presentation.streaming
 
 import com.example.salibandystreamingapp.domain.model.Advertisement
+import com.example.salibandystreamingapp.domain.model.CameraOption
+import com.example.salibandystreamingapp.domain.model.CameraSource
 import com.example.salibandystreamingapp.domain.model.Game
 import com.example.salibandystreamingapp.domain.model.GoalEvent
 import com.example.salibandystreamingapp.domain.model.Player
@@ -38,8 +40,22 @@ data class StreamingUiState(
      */
     val manualScoreOverrideEnabled: Boolean = false,
     /** True while the bounded post-goal Torneopal detail poll (started from
-     *  the ⚽ button under [manualScoreOverrideEnabled]) is actively running. */
+     *  the ⚽ button whenever [torneopalEnabled] is on, automatic scoring or
+     *  under [manualScoreOverrideEnabled]) is actively running. */
     val goalPollActive: Boolean = false,
+    /**
+     * True from the moment the game clock is stopped for a goal (see
+     * StreamingViewModel.toggleGoalDetailPoll) until it starts again — which
+     * only happens two ways: the operator presses play, or the regular
+     * Torneopal time-sync notices the reported game time has actually moved
+     * past what it was when the goal happened (real play has resumed on the
+     * field). Neither the goal-detail poll finishing/timing out nor being
+     * cancelled resumes the clock by itself. While this is true the clock's
+     * play/pause button is enabled even under fully-automatic Torneopal mode
+     * (where it's normally disabled) so the operator can resume by hand the
+     * moment they see play restart, without waiting on Torneopal's own data.
+     */
+    val clockPausedForGoal: Boolean = false,
     /** True while the scoreboard is tapped open to show +/− controls. */
     val scoreboardExpanded: Boolean = false,
     // ── Scoreboard appearance (loaded from Settings) ──────────────────────
@@ -63,6 +79,15 @@ data class StreamingUiState(
     val adRotationActive: Boolean = false,
     // ── Goal notification banner ──────────────────────────────────────────
     val lastGoalEvent: GoalEvent? = null,
+    /**
+     * [lastGoalEvent]'s scoring side resolved against the current [game]'s
+     * actual team short name (e.g. "O2JKL") — [GoalEvent] itself only
+     * records which SIDE scored, not team names, since the Torneopal event
+     * data that produces it doesn't include them. Null when the scoring
+     * side is unknown or there's no current game. Shown in the goal banner
+     * header alongside "MAALI!".
+     */
+    val goalScoringTeamShortName: String? = null,
     val goalBannerVisible: Boolean = false,
     val goalNotificationEnabled: Boolean = true,
     val goalBannerBgColor: String = "#CC000000",
@@ -74,6 +99,16 @@ data class StreamingUiState(
     val maxRoundTimeSeconds: Int = 1200,
     val roundDisplayVisible: Boolean = true,
     val clockVisible: Boolean = true,
+    /**
+     * When true, the game-clock display (operator UI and the broadcast
+     * overlay) shows TOTAL elapsed time since kickoff instead of resetting
+     * to 0:00 at the start of each erä. [Score.gameTimeSeconds] itself is
+     * always the per-erä value (0..maxRoundTimeSeconds) regardless of this
+     * flag — clock ticking, corrections and manual edits all keep working
+     * against that; this only changes what's rendered. Toggleable live
+     * during streaming, persisted via ConfigurationPort. Default: false.
+     */
+    val showTotalGameClock: Boolean = false,
     /**
      * Operator-triggered override, independent of [manualScoreOverrideEnabled]:
      * when set, Torneopal's automatic game-clock corrections are ignored —
@@ -118,6 +153,13 @@ data class StreamingUiState(
     val zoomRatio: Float = 1.0f,
     /** Maximum digital zoom supported by the device camera (1.0 = not supported). */
     val maxZoomRatio: Float = 1.0f,
+    // ── Camera source (changeable live, including mid-stream) ────────────
+    /** Which camera is currently active/preferred — see StreamingViewModel.switchCameraSource. */
+    val cameraSource: CameraSource = CameraSource.AUTO,
+    /** Cameras currently detected as available (built-in + any connected external/USB) — refreshed via refreshAvailableCameras(). */
+    val availableCameras: List<CameraOption> = emptyList(),
+    /** Whether the on-screen camera-picker panel is expanded. */
+    val cameraPickerExpanded: Boolean = false,
     // ── Live team-name correction ────────────────────────────────────────
     /**
      * Which team's "edit name" dialog is open: true = home, false = away,

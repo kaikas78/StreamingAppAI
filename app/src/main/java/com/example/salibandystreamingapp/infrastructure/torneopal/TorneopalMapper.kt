@@ -3,6 +3,7 @@ package com.example.salibandystreamingapp.infrastructure.torneopal
 import com.example.salibandystreamingapp.domain.model.Game
 import com.example.salibandystreamingapp.domain.model.GameId
 import com.example.salibandystreamingapp.domain.model.GoalEvent
+import com.example.salibandystreamingapp.domain.model.GoalScoringTeam
 import com.example.salibandystreamingapp.domain.model.Period
 import com.example.salibandystreamingapp.domain.model.Player
 import com.example.salibandystreamingapp.domain.model.Score
@@ -92,8 +93,16 @@ object TorneopalMapper {
      * field meanings — no match was actually in progress while this was
      * tested against production, so verify it against a real live game
      * before trusting the in-game score/period display.
+     *
+     * [dto.liveTime] is the TOTAL elapsed time since kickoff, cumulative
+     * across the whole match — not reset at the start of each erä. With
+     * 20-minute eräs, Torneopal reports "20:00"–"40:00" while erä 2 is being
+     * played, not "0:00"–"20:00". The app wants to always show 0..[maxRoundSeconds]
+     * within the current erä, so [maxRoundSeconds] is passed in (the
+     * currently configured max round time, live-editable during streaming)
+     * and subtracted out for every completed prior erä.
      */
-    fun mapMatchToScore(dto: MatchDto): Score {
+    fun mapMatchToScore(dto: MatchDto, maxRoundSeconds: Int): Score {
         val (homeGoals, awayGoals, period) = when (dto.status) {
             "Fixture" -> Triple(0, 0, Period.NotStarted)
             "Played", "Walkover" -> Triple(
@@ -110,11 +119,18 @@ object TorneopalMapper {
                 )
             }
         }
+        val totalSeconds = parseMmSsToSeconds(dto.liveTime)
+        val periodNumber = (period as? Period.InProgress)?.number
+        val gameTimeSeconds = if (periodNumber != null && periodNumber > 1 && maxRoundSeconds > 0) {
+            (totalSeconds - (periodNumber - 1) * maxRoundSeconds).coerceAtLeast(0)
+        } else {
+            totalSeconds
+        }
         return Score(
             homeGoals = homeGoals,
             awayGoals = awayGoals,
             period = period,
-            gameTimeSeconds = parseMmSsToSeconds(dto.liveTime),
+            gameTimeSeconds = gameTimeSeconds,
             fetchedAt = System.currentTimeMillis()
         )
     }
@@ -149,6 +165,16 @@ object TorneopalMapper {
         period = goal.period?.toIntOrNull()?.takeIf { it > 0 }
             ?.let { Period.InProgress(it) } ?: Period.NotStarted,
         gameTimeSeconds = parseMmSsToSeconds(goal.time),
+        // MatchEventDto.team is "A" (team_A / home) or "B" (team_B / away) —
+        // see its KDoc. Team NAMES aren't known at this layer (getMatch
+        // doesn't return them), so only the side is carried here; the
+        // caller resolves it against the currently loaded Game's actual
+        // team names for display.
+        scoringTeam = when (goal.team) {
+            "A" -> GoalScoringTeam.HOME
+            "B" -> GoalScoringTeam.AWAY
+            else -> null
+        },
     )
 
     /**

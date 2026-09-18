@@ -5,6 +5,7 @@ import android.view.Surface
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.salibandystreamingapp.domain.model.Advertisement
+import com.example.salibandystreamingapp.domain.model.CameraSource
 import com.example.salibandystreamingapp.domain.model.EncodedPacket
 import com.example.salibandystreamingapp.domain.model.EncoderConfig
 import com.example.salibandystreamingapp.domain.model.Game
@@ -17,6 +18,7 @@ import com.example.salibandystreamingapp.domain.model.Score
 import com.example.salibandystreamingapp.domain.model.ScoreboardState
 import com.example.salibandystreamingapp.domain.model.StreamStatus
 import com.example.salibandystreamingapp.domain.model.GoalEvent
+import com.example.salibandystreamingapp.domain.model.GoalScoringTeam
 import com.example.salibandystreamingapp.domain.port.inbound.FetchLastGoalUseCase
 import com.example.salibandystreamingapp.domain.port.inbound.StartStreamUseCase
 import com.example.salibandystreamingapp.domain.port.inbound.StopStreamUseCase
@@ -161,20 +163,6 @@ class StreamingViewModel @Inject constructor(
     /** Ticks the game clock every second while the period is in progress. */
     private var clockJob: Job? = null
 
-    /**
-     * Wall-clock time of the last time a Torneopal-reported game-clock value
-     * was actually applied to [StreamingUiState.currentScore]. Score/goals
-     * still refresh from Torneopal on every [startScoreSync] poll tick (30 s)
-     * so the goal banner stays responsive, but the clock itself is only
-     * corrected from Torneopal once a minute (or immediately on [stopClock],
-     * see there) so a smoothly-ticking local clock doesn't visibly jump
-     * every single poll.
-     */
-    private var lastClockCorrectionAtMs: Long = 0L
-
-    /** Minimum time between Torneopal-driven game-clock corrections while the clock is running. */
-    private val clockCorrectionIntervalMs = 60_000L
-
     /** Animates zoom from its current value to a target ratio. Cancelled on direct pinch input. */
     private var zoomJob: Job? = null
 
@@ -185,6 +173,15 @@ class StreamingViewModel @Inject constructor(
      * Cancelled on completion, timeout, or a second tap of the ⚽ button.
      */
     private var goalPollJob: Job? = null
+
+    /**
+     * The game clock's `gameTimeSeconds` at the moment it was stopped for a
+     * goal (see toggleGoalDetailPoll) — the baseline
+     * [maybeResumeClockAfterGoal] compares fresh Torneopal polls against to
+     * notice when real play has resumed. Null whenever
+     * [StreamingUiState.clockPausedForGoal] is false.
+     */
+    private var goalPauseBaselineSeconds: Int? = null
 
     /**
      * Ring buffer that holds the last [replayDurationSeconds] (max 20 s) of
@@ -325,6 +322,7 @@ class StreamingViewModel @Inject constructor(
             val maxRoundMinutes   = configurationPort.getMaxRoundTimeMinutes()
             val roundVisible       = configurationPort.isRoundDisplayVisible()
             val clockVis           = configurationPort.isClockVisible()
+            val showTotalClock     = configurationPort.isTotalGameClockDisplayEnabled()
             val homeRoster         = parseRosterCsv(configurationPort.getHomeTeamRosterCsv())
             val awayRoster         = parseRosterCsv(configurationPort.getAwayTeamRosterCsv())
             val bannerDurationMs   = configurationPort.getGoalBannerDurationSeconds() * 1_000L
@@ -356,6 +354,7 @@ class StreamingViewModel @Inject constructor(
                     maxRoundTimeSeconds     = maxRoundMinutes * 60,
                     roundDisplayVisible     = roundVisible,
                     clockVisible            = clockVis,
+                    showTotalGameClock      = showTotalClock,
                     homeRoster             = homeRoster,
                     awayRoster             = awayRoster,
                     goalBannerDurationMs   = bannerDurationMs,
@@ -373,16 +372,92 @@ class StreamingViewModel @Inject constructor(
             // external/USB) before the first open — setCameraSource() only
             // takes effect on the next startPreview() call, so this must run
             // before it, not after.
-            videoCapturePort.setCameraSource(configurationPort.getCameraSource())
+            val source = configurationPort.getCameraSource()
+            videoCapturePort.setCameraSource(source)
             // Initialise max zoom from camera hardware on first open.
             val maxZoom = videoCapturePort.getMaxZoomRatio()
-            _uiState.update { it.copy(maxZoomRatio = maxZoom) }
-            videoCapturePort.startPreview(surface)  // single surface = preview-only
+            _uiState.update { it.copy(maxZoomRatio = maxZoom, cameraSource = source) }
+            // This surface can be a freshly rebound one — e.g. after a
+            // device rotation recreates the SurfaceView — while a stream is
+            // still Live underneath. If we always reopened in single-surface
+            // (preview-only) mode here, we'd orphan the GL compositor's
+            // encoder-input surface and silently freeze the stream's video
+            // feed. Mirror switchCameraSource()'s restart logic: rebuild the
+            // dual-surface pipeline when Live, otherwise preview-only.
+            if (_uiState.value.streamStatus is StreamStatus.Live) {
+                val overlayCameraSurface = overlayRendererPort.getCameraInputSurface()
+                videoCapturePort.startPreview(listOf(surface, overlayCameraSurface))
+            } else {
+                videoCapturePort.startPreview(surface)  // single surface = preview-only
+            }
+            refreshAvailableCameras()
         }
     }
 
     fun stopCameraPreview() {
         videoCapturePort.stopPreview()
+    }
+
+    /**
+     * Refreshes which cameras (built-in lenses + any connected external/USB
+     * camera) are currently detected. Call this whenever the camera picker
+     * panel opens — e.g. so plugging in a USB camera after the stream
+     * already started is picked up without restarting anything.
+     */
+    fun refreshAvailableCameras() {
+        _uiState.update { it.copy(availableCameras = videoCapturePort.getAvailableCameras()) }
+    }
+
+    fun toggleCameraPicker() {
+        val expanding = !_uiState.value.cameraPickerExpanded
+        _uiState.update { it.copy(cameraPickerExpanded = expanding) }
+        if (expanding) refreshAvailableCameras()
+    }
+
+    /**
+     * Switch to [source] immediately — including while the stream is Live,
+     * with no need to stop streaming first. Also persists the choice to
+     * Settings, so it's remembered as the default for the next stream too.
+     *
+     * Restarts camera capture the same way the stream-health watchdog's
+     * automatic stall recovery does (see [observeStreamHealth]): stop, then
+     * re-open onto whichever surfaces the current mode needs — just the
+     * preview surface if not yet streaming, or the preview *and* the GL
+     * compositor's input surface if [StreamStatus.Live]. This is a brief
+     * (sub-second) hiccup in the camera feed, not a disconnect — the RTMP
+     * connection itself is never touched.
+     *
+     * The previous zoom ratio is reset to 1.0 rather than carried over,
+     * since it may be meaningless (or simply out of range) for a different
+     * camera/lens.
+     */
+    fun switchCameraSource(source: CameraSource) {
+        viewModelScope.launch {
+            configurationPort.setCameraSource(source)
+            videoCapturePort.setCameraSource(source)
+            _uiState.update { it.copy(cameraSource = source, cameraPickerExpanded = false) }
+
+            val surface = previewSurface
+            if (surface != null) {
+                runCatching {
+                    videoCapturePort.stopPreview()
+                    if (_uiState.value.streamStatus is StreamStatus.Live) {
+                        val overlayCameraSurface = overlayRendererPort.getCameraInputSurface()
+                        videoCapturePort.startPreview(listOf(surface, overlayCameraSurface))
+                    } else {
+                        videoCapturePort.startPreview(surface)
+                    }
+                }.onFailure { e ->
+                    Log.w("StreamingViewModel", "switchCameraSource restart failed", e)
+                }
+            }
+
+            val maxZoom = videoCapturePort.getMaxZoomRatio()
+            _uiState.update { it.copy(maxZoomRatio = maxZoom, zoomRatio = 1.0f) }
+            videoCapturePort.setZoomRatio(1.0f)
+
+            refreshAvailableCameras()
+        }
     }
 
     /**
@@ -615,6 +690,8 @@ class StreamingViewModel @Inject constructor(
                                         ads                  = st.availableAds,
                                         roundDisplayVisible  = st.roundDisplayVisible,
                                         clockVisible         = st.clockVisible,
+                                        showTotalGameClock   = st.showTotalGameClock,
+                                        maxRoundTimeSeconds  = st.maxRoundTimeSeconds,
                                         bgColorHex           = st.scoreboardBgColor,
                                         textColorHex         = st.scoreboardTextColor,
                                         scoreClockBgColorHex = st.scoreClockBgColor,
@@ -774,7 +851,13 @@ class StreamingViewModel @Inject constructor(
             )
             _uiState.update { it.copy(pendingScoreIsHome = null) }
         }
-        _uiState.update { it.copy(clockRunning = true) }
+        // The clock actually starting is what "resumes" it after a goal —
+        // whether the operator pressed play by hand or a fresh Torneopal
+        // poll detected real play had resumed (see maybeResumeClockAfterGoal)
+        // — so this is the one place clockPausedForGoal clears, regardless
+        // of which of those triggered it.
+        goalPauseBaselineSeconds = null
+        _uiState.update { it.copy(clockRunning = true, clockPausedForGoal = false) }
         clockJob = viewModelScope.launch {
             while (true) {
                 delay(1_000L)
@@ -808,7 +891,7 @@ class StreamingViewModel @Inject constructor(
      * moment the clock stops (period end, operator pause, auto-stop at max
      * round time) rather than waiting for the next scheduled
      * [startScoreSync] poll tick — satisfies "poll the clock ... or when the
-     * game clock is stopped" without waiting up to a minute for it. A no-op
+     * game clock is stopped" without waiting up to 30 s for it. A no-op
      * whenever Torneopal is disabled, the operator is on manual score or
      * manual clock override, or there's no game/score yet to correct.
      */
@@ -828,14 +911,22 @@ class StreamingViewModel @Inject constructor(
         viewModelScope.launch {
             syncScoreUseCase.fetchOnce(game.id)
                 .onSuccess { fresh ->
-                    lastClockCorrectionAtMs = System.currentTimeMillis()
                     // Only the clock value is corrected here — goals/period
                     // already came from the regular poll and manual controls;
                     // stomping them from a one-off fetch could race with an
                     // operator edit made in between.
                     val latest = _uiState.value.currentScore ?: current
+                    // Same anti-regression guard as maybeApplyClockCorrection:
+                    // within the same erä, Torneopal's own reported time can
+                    // lag behind what's already showing — never let that snap
+                    // the displayed clock backward, only ever forward.
+                    val correctedTime = if (fresh.period == latest.period) {
+                        maxOf(fresh.gameTimeSeconds, latest.gameTimeSeconds)
+                    } else {
+                        fresh.gameTimeSeconds
+                    }
                     val corrected = latest.copy(
-                        gameTimeSeconds = fresh.gameTimeSeconds,
+                        gameTimeSeconds = correctedTime,
                         fetchedAt = System.currentTimeMillis()
                     )
                     _uiState.update { it.copy(currentScore = corrected) }
@@ -848,16 +939,126 @@ class StreamingViewModel @Inject constructor(
     }
 
     /**
-     * Directly set the game clock to [seconds] (clamped to 0..maxRoundTimeSeconds).
-     * The clock keeps whatever running/stopped state it was already in.
+     * One-off, immediate full score+clock refresh from Torneopal, fired the
+     * moment the operator turns manual score override back OFF
+     * ([toggleManualScoreOverride]) rather than waiting up to 30s for the
+     * next [startScoreSync] poll tick. Unlike [correctClockNowFromTorneopal]
+     * (which only ever touches the clock, to avoid racing an in-progress
+     * manual edit), this applies the ENTIRE fresh score — goals, period AND
+     * clock — since the operator has just explicitly declared Torneopal
+     * trustworthy again; any local score/period entered under override is
+     * meant to be superseded by it. A no-op whenever Torneopal is disabled
+     * or the stream isn't live.
+     */
+    private fun correctScoreNowFromTorneopal() {
+        val state = _uiState.value
+        if (!state.torneopalEnabled || state.streamStatus !is StreamStatus.Live) return
+        val game = state.game ?: return
+        viewModelScope.launch {
+            syncScoreUseCase.fetchOnce(game.id)
+                .onSuccess { fresh ->
+                    _uiState.update { it.copy(currentScore = fresh) }
+                    _uiState.value.game?.let { pushScoreboardOverlay(it, fresh) }
+                    // Same auto start/stop-on-period-state logic startScoreSync
+                    // applies on every regular poll tick — including not
+                    // auto-starting until a nonzero time is reported for a
+                    // freshly-started period (see startScoreSync's comment).
+                    if (fresh.period is Period.InProgress &&
+                        fresh.gameTimeSeconds > 0 &&
+                        !_uiState.value.clockRunning
+                    ) {
+                        startClock()
+                    }
+                    if (fresh.period !is Period.InProgress && _uiState.value.clockRunning) {
+                        stopClock()
+                    }
+                }
+                // Silently ignored, same as the regular poll — score/clock
+                // simply keep their last known values until the next
+                // successful sync.
+        }
+    }
+
+    /**
+     * Directly set the game clock to [seconds]. The clock keeps whatever
+     * running/stopped state it was already in.
+     *
+     * If [seconds] runs past the current erä's length
+     * ([StreamingUiState.maxRoundTimeSeconds]) the overflow is rolled into
+     * the next erä(t) instead of being clamped to the current one's end —
+     * typing e.g. 25:00 with 20-minute eräs becomes erä 2, 05:00 — so the
+     * erä number is kept in sync with whatever time the operator enters,
+     * the same way it would if the periods had actually elapsed.
      */
     fun setClockTime(seconds: Int) {
-        val state   = _uiState.value
-        val current = state.currentScore ?: return
-        val clamped = seconds.coerceIn(0, state.maxRoundTimeSeconds)
-        val updated = current.copy(gameTimeSeconds = clamped, fetchedAt = System.currentTimeMillis())
+        val state    = _uiState.value
+        val current  = state.currentScore ?: return
+        val maxRound = state.maxRoundTimeSeconds
+
+        if (maxRound <= 0 || seconds <= maxRound) {
+            // Fits within the current erä — same clamp as before.
+            val clamped = seconds.coerceIn(0, maxRound.coerceAtLeast(0))
+            val updated = current.copy(gameTimeSeconds = clamped, fetchedAt = System.currentTimeMillis())
+            _uiState.update { it.copy(currentScore = updated) }
+            state.game?.let { pushScoreboardOverlay(it, updated) }
+            return
+        }
+
+        val currentNumber = when (val p = current.period) {
+            is Period.InProgress -> p.number
+            is Period.NotStarted -> 0
+            else                 -> 1
+        }
+        var periodNumber = currentNumber.coerceAtLeast(1)
+        var remaining    = seconds
+        while (remaining > maxRound) {
+            remaining -= maxRound
+            periodNumber++
+        }
+        val updated = current.copy(
+            period          = Period.InProgress(periodNumber),
+            gameTimeSeconds = remaining,
+            fetchedAt       = System.currentTimeMillis()
+        )
         _uiState.update { it.copy(currentScore = updated) }
         state.game?.let { pushScoreboardOverlay(it, updated) }
+    }
+
+    /**
+     * Changes the erä length (previously only settable before a stream, in
+     * Settings) while already live. Persisted via
+     * [ConfigurationPort.saveMaxRoundTimeMinutes] the same way Settings does,
+     * so it's remembered as the default for the next stream too — not just
+     * a one-off override for the rest of this one.
+     *
+     * Deliberately does NOT touch the currently displayed clock time or erä
+     * number — e.g. shortening a 20-minute erä to 5 for a sudden-death
+     * overtime doesn't retroactively roll the already-elapsed periods
+     * forward. It only changes when the clock's own tick loop
+     * ([startClock]) next auto-stops, and what [setClockTime]'s erä-rollover
+     * math uses from that point on.
+     */
+    fun setMaxRoundTimeMinutes(minutes: Int) {
+        val clamped = minutes.coerceIn(1, 90)
+        _uiState.update { it.copy(maxRoundTimeSeconds = clamped * 60) }
+        viewModelScope.launch { configurationPort.saveMaxRoundTimeMinutes(clamped) }
+    }
+
+    /**
+     * Flips whether the on-screen clock (operator UI + broadcast overlay)
+     * shows Torneopal's raw TOTAL elapsed time or resets to 0:00 each erä —
+     * see [StreamingUiState.showTotalGameClock]. Purely a display switch:
+     * [StreamingUiState.currentScore]'s gameTimeSeconds is never touched,
+     * so this can be flipped mid-stream with no effect on clock
+     * corrections, manual edits, or the auto-stop-at-max-round logic.
+     */
+    fun toggleShowTotalGameClock() {
+        val enabled = !_uiState.value.showTotalGameClock
+        _uiState.update { it.copy(showTotalGameClock = enabled) }
+        _uiState.value.game?.let { game ->
+            _uiState.value.currentScore?.let { score -> pushScoreboardOverlay(game, score) }
+        }
+        viewModelScope.launch { configurationPort.setTotalGameClockDisplayEnabled(enabled) }
     }
 
     // ── Period (erä) controls ─────────────────────────────────────────────
@@ -899,13 +1100,17 @@ class StreamingViewModel @Inject constructor(
      * clock is always restored.
      */
     fun toggleGoalTracker() {
-        // Under manual score override, Torneopal's own score sync is paused
-        // (see startScoreSync's early-return guard) and the operator enters
-        // scores manually, so the scorer/assist picker below is skipped
-        // entirely — the ⚽ button instead starts/stops a bounded background
-        // poll that tries to auto-fill the real scorer once Torneopal's data
-        // catches up. See toggleGoalDetailPoll().
-        if (_uiState.value.manualScoreOverrideEnabled) {
+        // Whenever Torneopal is enabled — whether the operator is on fully
+        // automatic scoring or has switched on manual score override —
+        // Torneopal itself is the source of truth for who actually scored,
+        // so the operator should never have to pick a scorer by hand here.
+        // The scorer/assist picker below is skipped entirely; the ⚽ button
+        // instead starts/stops a bounded background poll that watches for
+        // Torneopal's data to catch up and auto-fills the real scorer (and
+        // assist, if any) as soon as it does. See toggleGoalDetailPoll().
+        // Only when Torneopal is disabled entirely (no data to poll for) does
+        // the manual picker below apply.
+        if (_uiState.value.torneopalEnabled) {
             toggleGoalDetailPoll()
             return
         }
@@ -976,6 +1181,12 @@ class StreamingViewModel @Inject constructor(
                 goalPollActive             = if (turningOn) it.goalPollActive else false,
             )
         }
+        if (!turningOn) {
+            // Operator just handed scoring back to Torneopal — pull a fresh
+            // score immediately rather than waiting for the next scheduled
+            // startScoreSync poll tick (up to 30s).
+            correctScoreNowFromTorneopal()
+        }
     }
 
     /**
@@ -989,31 +1200,50 @@ class StreamingViewModel @Inject constructor(
      * itself is fine — no reason to also give up automatic scoring for that.
      */
     fun toggleManualClockOverride() {
-        _uiState.update { it.copy(manualClockOverrideEnabled = !it.manualClockOverrideEnabled) }
+        val turningOn = !_uiState.value.manualClockOverrideEnabled
+        _uiState.update { it.copy(manualClockOverrideEnabled = turningOn) }
+        if (!turningOn) {
+            // Operator just handed the clock back to Torneopal — pull a
+            // fresh time immediately rather than waiting for the next
+            // scheduled startScoreSync poll tick (up to 30s) or the next
+            // time the clock happens to stop.
+            correctClockNowFromTorneopal()
+        }
     }
 
     /**
-     * Manual-score-override replacement for the scorer/assist picker.
+     * Torneopal-mode replacement for the manual scorer/assist picker — used
+     * whenever Torneopal is enabled, whether the operator is on fully
+     * automatic scoring or has switched on manual score override. Either
+     * way Torneopal itself will report who scored, so tapping ⚽ does not
+     * open the manual picker; it starts a bounded background poll of
+     * Torneopal (reusing [syncScoreUseCase], the same one [startScoreSync]
+     * uses, just on a much shorter interval) that watches for Torneopal's
+     * own score to move past the score recorded when the goal happened. As
+     * soon as it does — meaning Torneopal's data has caught up — the real
+     * scorer/assist is fetched and shown via [fetchGoalAndShowBanner].
      *
-     * Tapping the ⚽ button while override is active does not open the
-     * manual picker — the operator is already entering scores manually via
-     * the scoreboard's +/- controls. Instead this starts a bounded
-     * background poll of Torneopal (reusing [syncScoreUseCase], the same
-     * one [startScoreSync] uses, just on a much shorter interval) that
-     * watches for Torneopal's own score to move past the score recorded
-     * when the goal happened. As soon as it does — meaning Torneopal's data
-     * has caught up — the real scorer/assist is fetched and shown via
-     * [fetchGoalAndShowBanner], exactly as it would be in fully-automatic
-     * Torneopal mode.
+     * Under manual score override, [startScoreSync]'s own goal detection is
+     * paused (see its early-return guard), so this poll is the only way the
+     * real scorer ever gets picked up. Under fully automatic Torneopal mode,
+     * [startScoreSync] already detects and shows most goals on its own —
+     * this poll exists for the case where the operator sees a goal happen
+     * live and taps ⚽ before Torneopal's own event data has caught up.
      *
      * The poll gives up after [GOAL_POLL_MAX_ATTEMPTS] * [GOAL_POLL_INTERVAL_SECONDS]
      * (2 minutes) if Torneopal never catches up, and can be cancelled early
-     * by tapping the ⚽ button again while it is running.
+     * by tapping the ⚽ button again while it is running. Instant replay is
+     * triggered the same way it is for the manual picker — that behavior is
+     * unchanged.
      */
     private fun toggleGoalDetailPoll() {
         val game = _uiState.value.game ?: return
 
         if (_uiState.value.goalPollActive) {
+            // Cancels only the scorer/assist lookup — NOT the clock pause.
+            // See toggleGoalDetailPoll's opening comment below: the clock
+            // only ever resumes via a play press or a confirmed time
+            // advance, never just because this poll was given up on.
             goalPollJob?.cancel()
             goalPollJob = null
             _uiState.update { it.copy(goalPollActive = false) }
@@ -1028,21 +1258,63 @@ class StreamingViewModel @Inject constructor(
             }
         }
 
-        val baseline = _uiState.value.currentScore
-        _uiState.update { it.copy(goalPollActive = true) }
+        // Stop the clock the instant the button is pressed — same as the
+        // manual scorer picker does — so the recorded goal time reflects the
+        // moment of the goal itself. Unlike the manual picker's clock, this
+        // one does NOT auto-resume once the scorer/assist poll below ends —
+        // finding out who scored has nothing to do with whether play has
+        // actually restarted on the field. It only resumes two ways: the
+        // operator presses play (see startClock, clockManuallyControllable
+        // in StreamingScreen), or maybeResumeClockAfterGoal below notices
+        // Torneopal's own reported time has moved past goalPauseBaselineSeconds
+        // — i.e. genuinely caught up with play having resumed.
+        stopClock()
+        goalPauseBaselineSeconds = _uiState.value.currentScore?.gameTimeSeconds
+        _uiState.update { it.copy(goalPollActive = true, clockPausedForGoal = true) }
+
+        val goalsBaseline = _uiState.value.currentScore
         goalPollJob = viewModelScope.launch {
             val caughtUp = syncScoreUseCase.execute(game.id, intervalSeconds = GOAL_POLL_INTERVAL_SECONDS)
                 .take(GOAL_POLL_MAX_ATTEMPTS)
+                .onEach { polled -> maybeResumeClockAfterGoal(polled) }
                 .catch { }
                 .firstOrNull { polled ->
-                    baseline == null ||
-                        polled.homeGoals > baseline.homeGoals ||
-                        polled.awayGoals > baseline.awayGoals
+                    goalsBaseline == null ||
+                        polled.homeGoals > goalsBaseline.homeGoals ||
+                        polled.awayGoals > goalsBaseline.awayGoals
                 }
             if (caughtUp != null) {
                 fetchGoalAndShowBanner(game)
             }
             _uiState.update { it.copy(goalPollActive = false) }
+        }
+    }
+
+    /**
+     * Checks a freshly-polled Torneopal [score] against
+     * [goalPauseBaselineSeconds] and starts the clock if it shows real play
+     * has resumed — the game time (within the same erä) has moved past where
+     * it was when the goal stopped the clock. Applies that fresh time to the
+     * scoreboard first so the clock resumes ticking from Torneopal's actual
+     * current time rather than the stale paused value. A no-op whenever the
+     * clock isn't currently paused for a goal ([StreamingUiState.clockPausedForGoal]).
+     * Called from both the 5 s goal-detail poll (for a fast resume once
+     * someone actually restarts play) and the regular 30 s sync poll (as a
+     * fallback in case the goal-detail poll already gave up by then).
+     */
+    private fun maybeResumeClockAfterGoal(score: Score) {
+        val baseline = goalPauseBaselineSeconds ?: return
+        if (!_uiState.value.clockPausedForGoal) return
+        val current = _uiState.value.currentScore ?: return
+        val samePeriod = score.period == current.period
+        if (samePeriod && score.gameTimeSeconds > baseline) {
+            val updated = current.copy(
+                gameTimeSeconds = score.gameTimeSeconds,
+                fetchedAt = System.currentTimeMillis()
+            )
+            _uiState.update { it.copy(currentScore = updated) }
+            _uiState.value.game?.let { pushScoreboardOverlay(it, updated) }
+            startClock()
         }
     }
 
@@ -1659,6 +1931,15 @@ class StreamingViewModel @Inject constructor(
                 // case independently to watch for Torneopal catching up.
                 if (_uiState.value.manualScoreOverrideEnabled) return@onEach
 
+                // Fallback resume check for a goal-paused clock: the 5s
+                // goal-detail poll (toggleGoalDetailPoll) already checks this
+                // on every tick for a fast resume, but it gives up after
+                // GOAL_POLL_MAX_ATTEMPTS — this regular 30s poll keeps
+                // checking for as long as the clock stays paused afterward,
+                // using the fresh, unmerged newScore (not mergedScore below,
+                // which may intentionally be withholding Torneopal's time).
+                maybeResumeClockAfterGoal(newScore)
+
                 val previousScore = _uiState.value.currentScore
                 // Goals/period always take Torneopal's fresh value so the
                 // goal banner and period controls stay responsive. The game
@@ -1677,8 +1958,24 @@ class StreamingViewModel @Inject constructor(
 
                 // If Torneopal reports the game is now InProgress and the local
                 // clock is not yet running, start it so it ticks smoothly between
-                // API polls (the API corrects the time every 30 s).
-                if (mergedScore.period is Period.InProgress && !_uiState.value.clockRunning) {
+                // API polls (the API corrects the time every 30 s). Skipped
+                // while the clock is paused for a goal (toggleGoalDetailPoll,
+                // StreamingUiState.clockPausedForGoal) — the period stays
+                // InProgress straight through a goal stoppage, so this check
+                // alone can't tell a real stoppage from ordinary play; only
+                // maybeResumeClockAfterGoal (called above) or the operator's
+                // own play press may resume the clock while that flag is set.
+                // Also skipped at the very start of a period (gameTimeSeconds
+                // still 0): Torneopal can mark a new erä InProgress before play
+                // has actually resumed (changeover, faceoff not yet taken), so
+                // wait for an update that reports real elapsed time (> 0) for
+                // that period before auto-starting the local clock — otherwise
+                // it would tick ahead of a game that hasn't restarted yet.
+                if (mergedScore.period is Period.InProgress &&
+                    mergedScore.gameTimeSeconds > 0 &&
+                    !_uiState.value.clockRunning &&
+                    !_uiState.value.clockPausedForGoal
+                ) {
                     startClock()
                 }
                 // If Torneopal reports the game is not in progress, stop the clock.
@@ -1701,23 +1998,52 @@ class StreamingViewModel @Inject constructor(
     /**
      * Decides whether [newScore]'s `gameTimeSeconds` should be applied on
      * this poll tick, or whether the locally-ticking clock value should be
-     * kept instead. Due for a correction when: the operator hasn't turned on
-     * [StreamingUiState.manualClockOverrideEnabled]; AND either the clock is
-     * currently stopped (an immediate, one-off correction already happens
-     * from [stopClock] itself, but this covers the case where the clock was
-     * already stopped when a regular poll lands), or at least
-     * [clockCorrectionIntervalMs] has passed since the last correction.
-     * Goals/period are always taken from [newScore] regardless.
+     * kept instead.
+     *
+     * Applied on EVERY [startScoreSync] tick (every 30 s) whenever the
+     * operator hasn't turned on [StreamingUiState.manualClockOverrideEnabled]
+     * — this used to only correct once a minute, specifically to avoid
+     * visibly snapping the clock backward on every poll, but that traded
+     * accuracy for smoothness: the on-screen clock could sit up to a minute
+     * behind Torneopal's own reported time before ever catching up. Now
+     * that a correction can never move the time backward (see below), there
+     * is nothing left for that throttle to protect against, so every tick
+     * that shows Torneopal ahead of the local clock is applied immediately
+     * — keeping the display within one 30 s poll of Torneopal instead of up
+     * to two. Goals/period are always taken from [newScore] regardless.
+     *
+     * Torneopal's own reported live time can lag several seconds behind the
+     * real elapsed time (their side has its own update cadence/latency we
+     * don't control) — applying it verbatim would visibly snap the clock
+     * BACKWARDS whenever that happens, which reads as the clock "losing
+     * time" rather than being corrected. A real game clock only moves
+     * forward within the same erä, so — while still in the SAME erä as
+     * [previousScore] — a correction is only applied if it doesn't move the
+     * time backward; a lower time is silently ignored in favour of
+     * whatever's already showing. A genuine erä change is always applied in
+     * full, since a lower time there is expected, not lag.
      */
     private fun maybeApplyClockCorrection(newScore: Score, previousScore: Score?): Score {
-        val state = _uiState.value
-        val dueForCorrection = !state.manualClockOverrideEnabled &&
-            (!state.clockRunning ||
-                (System.currentTimeMillis() - lastClockCorrectionAtMs) >= clockCorrectionIntervalMs)
-        if (!dueForCorrection) {
+        // TEMP diagnostic logging — filter Logcat on tag "ClockSync" to see,
+        // on every 30s poll, exactly what Torneopal reported vs what was
+        // already showing and what this decided to do with it. Remove once
+        // the "clock never updates from Torneopal" report is root-caused.
+        Log.d(
+            "ClockSync",
+            "poll: torneopalPeriod=${newScore.period} torneopalTime=${newScore.gameTimeSeconds} " +
+                "localPeriod=${previousScore?.period} localTime=${previousScore?.gameTimeSeconds} " +
+                "manualClockOverride=${_uiState.value.manualClockOverrideEnabled}"
+        )
+        if (_uiState.value.manualClockOverrideEnabled) {
+            Log.d("ClockSync", "-> ignored (manual clock override on)")
             return newScore.copy(gameTimeSeconds = previousScore?.gameTimeSeconds ?: newScore.gameTimeSeconds)
         }
-        lastClockCorrectionAtMs = System.currentTimeMillis()
+        val samePeriod = previousScore != null && previousScore.period == newScore.period
+        if (samePeriod && newScore.gameTimeSeconds < previousScore!!.gameTimeSeconds) {
+            Log.d("ClockSync", "-> kept local (Torneopal behind, same period)")
+            return newScore.copy(gameTimeSeconds = previousScore.gameTimeSeconds)
+        }
+        Log.d("ClockSync", "-> applied Torneopal's value (${newScore.gameTimeSeconds}s)")
         return newScore
     }
 
@@ -1736,6 +2062,8 @@ class StreamingViewModel @Inject constructor(
                 ads                  = st.availableAds,
                 roundDisplayVisible  = st.roundDisplayVisible,
                 clockVisible         = st.clockVisible,
+                showTotalGameClock   = st.showTotalGameClock,
+                maxRoundTimeSeconds  = st.maxRoundTimeSeconds,
                 bgColorHex           = st.scoreboardBgColor,
                 textColorHex         = st.scoreboardTextColor,
                 scoreClockBgColorHex = st.scoreClockBgColor,
@@ -1753,9 +2081,23 @@ class StreamingViewModel @Inject constructor(
 
     private fun showGoalBanner(goal: GoalEvent?) {
         goalDismissJob?.cancel()
-        _uiState.update { it.copy(lastGoalEvent = goal, goalBannerVisible = true) }
+        // GoalEvent only knows which SIDE scored (scoringTeam) — resolve it
+        // against the currently loaded game's actual team short names here,
+        // since that's the one place both are available together.
+        val scoringTeamShortName = when (goal?.scoringTeam) {
+            GoalScoringTeam.HOME -> _uiState.value.game?.homeTeam?.shortName
+            GoalScoringTeam.AWAY -> _uiState.value.game?.awayTeam?.shortName
+            null -> null
+        }
+        _uiState.update {
+            it.copy(
+                lastGoalEvent             = goal,
+                goalScoringTeamShortName  = scoringTeamShortName,
+                goalBannerVisible         = true,
+            )
+        }
         // Push to the GL stream overlay (null-safe: no banner if goal is null)
-        if (goal != null) overlayRendererPort.updateGoalBanner(goal)
+        if (goal != null) overlayRendererPort.updateGoalBanner(goal, scoringTeamShortName)
         val dismissAfterMs = _uiState.value.goalBannerDurationMs
             .takeIf { it > 0 } ?: GOAL_BANNER_DEFAULT_DISMISS_MS
         goalDismissJob = viewModelScope.launch {

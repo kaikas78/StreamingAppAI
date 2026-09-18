@@ -192,10 +192,34 @@ class GameSelectionViewModel @Inject constructor(
                     _rosterFetchState.value = RosterFetchState.Idle
                 }
                 .onFailure { error ->
-                    _rosterFetchState.value =
-                        RosterFetchState.Error(error.message ?: "Kokoonpanon haku Torneopalista epäonnistui")
+                    if (isHome) {
+                        _rosterFetchState.value =
+                            RosterFetchState.Error(error.message ?: "Kokoonpanon haku Torneopalista epäonnistui")
+                    } else {
+                        // Opponent-roster fetches routinely fail here — our
+                        // api_key only authorizes our own club's teams, and
+                        // Torneopal's Cloudflare edge protection blocks any
+                        // key-less fallback outright (see
+                        // TorneopalApiAdapter.getTeamRoster's KDoc — there is
+                        // no automatic path to another club's roster via this
+                        // API). Rather than leaving the operator with an
+                        // empty away-roster field and a blocking error, drop
+                        // in one placeholder player so the game can still be
+                        // started; the operator can retype the real names
+                        // and numbers over it once they have them.
+                        _fetchedAwayRosterCsv.value = FetchedRoster(DEFAULT_OPPONENT_ROSTER_CSV)
+                        _rosterFetchState.value = RosterFetchState.Error(
+                            (error.message ?: "Vierasjoukkueen kokoonpanon haku Torneopalista epäonnistui") +
+                                " — käytetään oletuskokoonpanoa (0, Jane Doe), muokkaa tarvittaessa."
+                        )
+                    }
                 }
         }
+    }
+
+    private companion object {
+        /** Placeholder away-roster row used when Torneopal can't return an opponent's real roster. */
+        const val DEFAULT_OPPONENT_ROSTER_CSV = "0,Jane Doe"
     }
 
     /**

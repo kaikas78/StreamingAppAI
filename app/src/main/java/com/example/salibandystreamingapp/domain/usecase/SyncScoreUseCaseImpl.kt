@@ -1,5 +1,6 @@
 package com.example.salibandystreamingapp.domain.usecase
 
+import android.util.Log
 import com.example.salibandystreamingapp.domain.model.GameId
 import com.example.salibandystreamingapp.domain.model.Score
 import com.example.salibandystreamingapp.domain.port.inbound.SyncScoreUseCase
@@ -18,7 +19,12 @@ class SyncScoreUseCaseImpl @Inject constructor(
         while (currentCoroutineContext().isActive) {
             gameDataPort.getLiveScore(gameId)
                 .onSuccess { emit(it) }
-                .onFailure { /* log, do not crash — game may be in intermission */ }
+                // TEMP diagnostic — filter Logcat on tag "ClockSync" (see
+                // also StreamingViewModel.maybeApplyClockCorrection) to
+                // confirm whether getLiveScore is even succeeding at all.
+                // Remove once the "clock never updates from Torneopal"
+                // report is root-caused.
+                .onFailure { e -> Log.w("ClockSync", "getLiveScore failed: ${e.message}", e) }
             delay(intervalSeconds * 1000L)
         }
     }

@@ -46,6 +46,7 @@ class DataStoreConfigAdapter @Inject constructor(
         val MAX_ROUND_TIME_MINUTES    = intPreferencesKey("max_round_time_minutes")
         val ROUND_DISPLAY_VISIBLE     = booleanPreferencesKey("round_display_visible")
         val CLOCK_VISIBLE             = booleanPreferencesKey("clock_visible")
+        val GAME_CLOCK_SHOW_TOTAL_TIME = booleanPreferencesKey("game_clock_show_total_time")
         // Replay
         val REPLAY_DURATION_SECONDS   = intPreferencesKey("replay_duration_seconds")
         val AUTO_REPLAY_ON_GOAL       = booleanPreferencesKey("auto_replay_on_goal")
@@ -210,6 +211,13 @@ class DataStoreConfigAdapter @Inject constructor(
 
     override suspend fun setClockVisible(visible: Boolean) {
         dataStore.edit { prefs -> prefs[Keys.CLOCK_VISIBLE] = visible }
+    }
+
+    override suspend fun isTotalGameClockDisplayEnabled(): Boolean =
+        dataStore.data.first()[Keys.GAME_CLOCK_SHOW_TOTAL_TIME] ?: false
+
+    override suspend fun setTotalGameClockDisplayEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[Keys.GAME_CLOCK_SHOW_TOTAL_TIME] = enabled }
     }
 
     override suspend fun getReplayDurationSeconds(): Int =

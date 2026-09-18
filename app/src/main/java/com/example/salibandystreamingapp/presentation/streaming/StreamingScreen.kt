@@ -30,8 +30,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -43,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -55,6 +56,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SyncDisabled
 import androidx.compose.material.icons.filled.Timer
@@ -115,6 +117,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.hilt.navigation.compose.hiltViewModel
 import coil.compose.AsyncImage
 import com.example.salibandystreamingapp.domain.model.Advertisement
+import com.example.salibandystreamingapp.domain.model.CameraOption
+import com.example.salibandystreamingapp.domain.model.CameraSource
 import com.example.salibandystreamingapp.domain.model.Game
 import com.example.salibandystreamingapp.domain.model.GoalEvent
 import com.example.salibandystreamingapp.domain.model.Player
@@ -272,6 +276,25 @@ fun StreamingScreen(
         // so on-screen rendering must read this, not `game` directly.
         val liveGame = uiState.game ?: game
 
+        // Whether the operator is currently allowed to drive the game clock
+        // by hand (the play/pause button, both here and on the scoreboard
+        // chip): true outside Torneopal mode (already fully manual there),
+        // once EITHER manual override is active, or while the clock is
+        // paused for a goal (StreamingViewModel.toggleGoalDetailPoll /
+        // StreamingUiState.clockPausedForGoal) — that pause only lifts via a
+        // play press or a confirmed Torneopal time advance, so the operator
+        // needs to be able to press play the moment they see play resume,
+        // without waiting on Torneopal's own data to catch up. Outside those
+        // cases, Torneopal drives the clock automatically (see
+        // StreamingViewModel.startScoreSync / maybeApplyClockCorrection), so
+        // manually toggling it would just get overwritten by the next
+        // correction — the button is disabled instead of letting that
+        // happen silently.
+        val clockManuallyControllable = !uiState.torneopalEnabled ||
+            uiState.manualClockOverrideEnabled ||
+            uiState.manualScoreOverrideEnabled ||
+            uiState.clockPausedForGoal
+
         // ── Layer 1: full-screen camera with pinch-to-zoom ──────────────────
         // NOTE: only camera frames + the OpenGL scoreboard/ad overlays reach YouTube.
         // Everything in layers 2–5 is phone-screen-only.
@@ -320,6 +343,45 @@ fun StreamingScreen(
             )
         }
 
+        // ── Layer 2c: camera picker toggle + panel (phone screen only) ───────
+        // A floating button (not in the crowded top bar, so it's always
+        // visible regardless of how many other icon buttons are shown) that
+        // opens a small panel to switch cameras — works the same whether the
+        // stream is idle or Live; see StreamingViewModel.switchCameraSource
+        // for the mid-stream restart. Anchored top-start (mirroring
+        // SavedReplaysPanel's top-end placement) rather than vertically
+        // centered — CenterStart used to collide with the bottom-anchored
+        // GoalTrackerChip in landscape, where the screen is short on height.
+        // Clears the top bar itself with its OWN statusBarsPadding() (same
+        // call the top bar Row uses) plus a fixed offset for the row's
+        // content height (an IconButton, ~48dp, plus its 4dp vertical
+        // padding) — a flat top=56.dp offset ignored the status-bar inset
+        // and sat right under the back button on devices with a taller
+        // status bar/notch, in both orientations.
+        if (uiState.cameraPickerExpanded) {
+            CameraPickerPanel(
+                currentSource    = uiState.cameraSource,
+                availableCameras = uiState.availableCameras,
+                onSelect         = viewModel::switchCameraSource,
+                onClose          = viewModel::toggleCameraPicker,
+                modifier         = Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(top = 60.dp, start = 12.dp)
+            )
+        } else {
+            FilledTonalIconButton(
+                onClick  = viewModel::toggleCameraPicker,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(top = 60.dp, start = 12.dp)
+                    .size(40.dp)
+            ) {
+                Icon(Icons.Default.Cameraswitch, contentDescription = "Switch camera", tint = Color.White)
+            }
+        }
+
         // ── Layer 3: top controls bar (phone screen only) ────────────────────
         Row(
             modifier = Modifier
@@ -343,12 +405,22 @@ fun StreamingScreen(
             )
             StreamStatusDot(status = uiState.streamStatus)
             // ── Clock start/stop (icon only) ─────────────────────────────
+            // Disabled while Torneopal is driving the clock automatically
+            // (see clockManuallyControllable above) — otherwise a manual
+            // toggle here would just get silently overwritten by the next
+            // Torneopal correction.
             if (uiState.streamStatus is StreamStatus.Live && uiState.clockVisible) {
-                IconButton(onClick = viewModel::toggleClock) {
+                IconButton(onClick = viewModel::toggleClock, enabled = clockManuallyControllable) {
                     Icon(
                         if (uiState.clockRunning) Icons.Default.Pause else Icons.Default.PlayArrow,
                         contentDescription = if (uiState.clockRunning) "Pysäytä kello" else "Käynnistä kello",
-                        tint = if (uiState.clockRunning) Color(0xFF4CAF50) else Color.White
+                        tint = if (!clockManuallyControllable) {
+                            Color.White.copy(alpha = 0.35f)
+                        } else if (uiState.clockRunning) {
+                            Color(0xFF4CAF50)
+                        } else {
+                            Color.White
+                        }
                     )
                 }
             }
@@ -470,8 +542,16 @@ fun StreamingScreen(
                 clockRunning        = uiState.clockRunning,
                 roundDisplayVisible = uiState.roundDisplayVisible,
                 clockVisible        = uiState.clockVisible,
+                // See clockManuallyControllable above — same disable reason
+                // as the top-bar clock button, applied to this chip's own
+                // play/pause control.
+                clockControlEnabled = clockManuallyControllable,
                 onToggleClock      = viewModel::toggleClock,
                 onSetClockTime     = viewModel::setClockTime,
+                maxRoundTimeMinutes = uiState.maxRoundTimeSeconds / 60,
+                onSetMaxRoundTime   = viewModel::setMaxRoundTimeMinutes,
+                showTotalGameClock    = uiState.showTotalGameClock,
+                onToggleTotalGameClock = viewModel::toggleShowTotalGameClock,
                 onIncrementPeriod  = viewModel::incrementPeriod,
                 onDecrementPeriod  = viewModel::decrementPeriod,
                 onIncrementHome    = viewModel::incrementHomeScore,
@@ -536,6 +616,7 @@ fun StreamingScreen(
         if (uiState.goalBannerVisible) {
             GoalBanner(
                 goalEvent  = uiState.lastGoalEvent,
+                scoringTeamShortName = uiState.goalScoringTeamShortName,
                 bgColor    = parseHexColor(uiState.goalBannerBgColor) ?: Color(0xCC000000),
                 textColor  = parseHexColor(uiState.goalBannerTextColor) ?: Color.White,
                 onDismiss  = viewModel::dismissGoalBanner,
@@ -1194,10 +1275,12 @@ private fun GoalTrackerChip(
     onUnknownAwayGoal: () -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
-    /** True while the manual-override goal-detail poll is running — see
-     *  StreamingViewModel.toggleGoalDetailPoll(). Shows a small spinner on
-     *  the collapsed button instead of the ⚽ glyph so the operator can see
-     *  a poll is in progress, and can tap again to cancel it early. */
+    /** True while the Torneopal goal-detail poll is running — see
+     *  StreamingViewModel.toggleGoalDetailPoll() (runs whenever Torneopal is
+     *  enabled, automatic or under manual score override). Shows a small
+     *  spinner on the collapsed button instead of the ⚽ glyph so the
+     *  operator can see a poll is in progress, and can tap again to cancel
+     *  it early. */
     goalPollActive: Boolean = false,
 ) {
     val bgColor   = Color(0xDD000000)
@@ -1382,6 +1465,8 @@ private fun GoalTrackerChip(
 @Composable
 private fun GoalBanner(
     goalEvent: GoalEvent?,
+    /** Scoring side's short team name (e.g. "O2JKL") — see StreamingUiState.goalScoringTeamShortName. */
+    scoringTeamShortName: String?,
     bgColor: Color,
     textColor: Color,
     onDismiss: () -> Unit,
@@ -1397,7 +1482,7 @@ private fun GoalBanner(
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
-                text = "MAALI!",
+                text = if (scoringTeamShortName.isNullOrBlank()) "MAALI!" else "MAALI! $scoringTeamShortName",
                 color = textColor,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.ExtraBold,
@@ -1435,6 +1520,8 @@ private fun DraggableScoreboardOverlay(
     clockRunning: Boolean,
     roundDisplayVisible: Boolean,
     clockVisible: Boolean,
+    /** See StreamingScreen's clockManuallyControllable — disables the play/pause button below without hiding it. */
+    clockControlEnabled: Boolean,
     homeLogoUrl: String,
     awayLogoUrl: String,
     bgColor: Color,
@@ -1444,6 +1531,12 @@ private fun DraggableScoreboardOverlay(
     onToggleExpanded: () -> Unit,
     onToggleClock: () -> Unit,
     onSetClockTime: (Int) -> Unit,
+    /** Current erä length in minutes — prefills the erä-length edit dialog opened by tapping the erä display. */
+    maxRoundTimeMinutes: Int,
+    onSetMaxRoundTime: (Int) -> Unit,
+    /** See StreamingUiState.showTotalGameClock — whether the clock text shows total game time instead of per-erä time. */
+    showTotalGameClock: Boolean = false,
+    onToggleTotalGameClock: () -> Unit = {},
     onIncrementPeriod: () -> Unit,
     onDecrementPeriod: () -> Unit,
     onIncrementHome: () -> Unit,
@@ -1538,10 +1631,15 @@ private fun DraggableScoreboardOverlay(
                 clockRunning        = clockRunning,
                 roundDisplayVisible = roundDisplayVisible,
                 clockVisible        = clockVisible,
+                clockControlEnabled = clockControlEnabled,
                 minWidth            = with(density) { lastCollapsedWidthPx.toDp() },
                 onCollapse          = onToggleExpanded,
                 onToggleClock       = onToggleClock,
                 onSetClockTime      = onSetClockTime,
+                maxRoundTimeMinutes = maxRoundTimeMinutes,
+                onSetMaxRoundTime   = onSetMaxRoundTime,
+                showTotalGameClock  = showTotalGameClock,
+                onToggleTotalGameClock = onToggleTotalGameClock,
                 onIncrementPeriod   = onIncrementPeriod,
                 onDecrementPeriod   = onDecrementPeriod,
                 onIncrementHome     = onIncrementHome,
@@ -1566,6 +1664,8 @@ private fun DraggableScoreboardOverlay(
                 textColor           = textColor,
                 roundDisplayVisible = roundDisplayVisible,
                 clockVisible        = clockVisible,
+                showTotalGameClock  = showTotalGameClock,
+                maxRoundTimeSeconds = maxRoundTimeMinutes * 60,
                 homeBgColorHex      = game.homeTeam.bgColorHex ?: "",
                 awayBgColorHex      = game.awayTeam.bgColorHex ?: "",
                 scoreClockBgColorHex = scoreClockBgColorHex,
@@ -1591,6 +1691,8 @@ private fun ScoreboardChip(
     modifier: Modifier = Modifier,
     roundDisplayVisible: Boolean = true,
     clockVisible: Boolean = true,
+    showTotalGameClock: Boolean = false,
+    maxRoundTimeSeconds: Int = 1200,
     homeBgColorHex: String = "",
     awayBgColorHex: String = "",
     scoreClockBgColorHex: String = "",
@@ -1660,7 +1762,7 @@ private fun ScoreboardChip(
                 }
                 if (clockVisible) {
                     Text(
-                        formatClockUi(score.gameTimeSeconds),
+                        formatClockUi(clockDisplaySeconds(score, showTotalGameClock, maxRoundTimeSeconds)),
                         color      = textColor.copy(alpha = 0.85f),
                         fontSize   = 12.sp,
                         fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
@@ -1743,11 +1845,19 @@ private fun ExpandedScoreboardChip(
     modifier: Modifier = Modifier,
     roundDisplayVisible: Boolean = true,
     clockVisible: Boolean = true,
+    /** See StreamingScreen's clockManuallyControllable — disables the play/pause button below without hiding it. */
+    clockControlEnabled: Boolean = true,
     /** Never render narrower than this — see [DraggableScoreboardOverlay]. */
     minWidth: Dp = 0.dp,
     onCollapse: () -> Unit = {},
     onToggleClock: () -> Unit,
     onSetClockTime: (Int) -> Unit,
+    /** Current erä length in minutes — prefills the erä-length edit dialog opened by tapping the erä display. */
+    maxRoundTimeMinutes: Int = 20,
+    onSetMaxRoundTime: (Int) -> Unit = {},
+    /** See StreamingUiState.showTotalGameClock — whether the clock text shows total game time instead of per-erä time. */
+    showTotalGameClock: Boolean = false,
+    onToggleTotalGameClock: () -> Unit = {},
     onIncrementPeriod: () -> Unit,
     onDecrementPeriod: () -> Unit,
     onIncrementHome: () -> Unit,
@@ -1766,6 +1876,21 @@ private fun ExpandedScoreboardChip(
     var minutesInput   by remember { mutableStateOf("") }
     var secondsInput   by remember { mutableStateOf("") }
     var clockInputErr  by remember { mutableStateOf(false) }
+
+    // Local state for the erä-length ("max round time") edit dialog —
+    // opened by tapping the erä display, same tap-to-edit pattern as the
+    // clock time below. Lets the operator change the period length (e.g.
+    // to a short sudden-death overtime) without leaving the stream.
+    var showMaxRoundEdit by remember { mutableStateOf(false) }
+    var maxRoundInput    by remember { mutableStateOf("") }
+    var maxRoundInputErr by remember { mutableStateOf(false) }
+
+    fun confirmMaxRoundEdit() {
+        val minutes = maxRoundInput.toIntOrNull()
+        if (minutes == null || minutes < 1 || minutes > 90) { maxRoundInputErr = true; return }
+        onSetMaxRoundTime(minutes)
+        showMaxRoundEdit = false
+    }
 
     // Confirm helper — combines separate minute/second fields, calls onSetClockTime
     fun confirmClockEdit() {
@@ -1847,6 +1972,56 @@ private fun ExpandedScoreboardChip(
             },
             dismissButton = {
                 TextButton(onClick = { showClockEdit = false; clockInputErr = false }) { Text("Peruuta") }
+            }
+        )
+    }
+
+    if (showMaxRoundEdit) {
+        AlertDialog(
+            onDismissRequest = { showMaxRoundEdit = false; maxRoundInputErr = false },
+            title   = { Text("Aseta erän pituus") },
+            text    = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedTextField(
+                        value           = maxRoundInput,
+                        onValueChange   = { v ->
+                            if (v.all(Char::isDigit) && v.length <= 2) {
+                                maxRoundInput    = v
+                                maxRoundInputErr = false
+                            }
+                        },
+                        label           = { Text("Min") },
+                        singleLine      = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction    = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { confirmMaxRoundEdit() }),
+                        // Clear the pre-filled current length as soon as this
+                        // field is tapped, same as the clock-edit fields above.
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { if (it.isFocused) maxRoundInput = "" }
+                    )
+                    if (maxRoundInputErr) {
+                        Text(
+                            "Minuutit 1–90",
+                            color  = androidx.compose.material3.MaterialTheme.colorScheme.error,
+                            style  = androidx.compose.material3.MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Text(
+                        "Vaikuttaa kellon automaattiseen pysäytykseen — ei muuta jo kulunutta aikaa tai erän numeroa.",
+                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                        color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = { confirmMaxRoundEdit() }) { Text("Aseta") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMaxRoundEdit = false; maxRoundInputErr = false }) { Text("Peruuta") }
             }
         )
     }
@@ -1954,6 +2129,19 @@ private fun ExpandedScoreboardChip(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment     = Alignment.CenterVertically
             ) {
+                // Tappable — opens the erä-length ("max round time") edit
+                // dialog, same tap-to-edit affordance (background pill) as
+                // the clock time below. Available regardless of torneopalEnabled
+                // — it only changes local auto-stop/rollover behavior, not
+                // anything Torneopal-synced.
+                val periodTextModifier = Modifier
+                    .background(textColor.copy(alpha = 0.15f), RoundedCornerShape(4.dp))
+                    .clickable(onClickLabel = "Muokkaa erän pituutta") {
+                        maxRoundInput    = maxRoundTimeMinutes.toString()
+                        maxRoundInputErr = false
+                        showMaxRoundEdit = true
+                    }
+                    .padding(horizontal = 4.dp, vertical = 1.dp)
                 if (!torneopalEnabled) {
                     FilledTonalIconButton(onClick = onDecrementPeriod, modifier = Modifier.size(28.dp)) {
                         Icon(Icons.Default.Remove, contentDescription = "Edellinen erä", modifier = Modifier.size(14.dp))
@@ -1962,7 +2150,8 @@ private fun ExpandedScoreboardChip(
                         periodDisplayText(score.period),
                         color      = textColor,
                         fontSize   = 13.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        modifier   = periodTextModifier
                     )
                     FilledTonalIconButton(onClick = onIncrementPeriod, modifier = Modifier.size(28.dp)) {
                         Icon(Icons.Default.Add, contentDescription = "Seuraava erä", modifier = Modifier.size(14.dp))
@@ -1972,7 +2161,8 @@ private fun ExpandedScoreboardChip(
                         periodDisplayText(score.period),
                         color      = textColor,
                         fontSize   = 13.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        modifier   = periodTextModifier
                     )
                 }
             }
@@ -1984,17 +2174,25 @@ private fun ExpandedScoreboardChip(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment     = Alignment.CenterVertically
             ) {
-                // Play/pause button
-                FilledTonalIconButton(onClick = onToggleClock, modifier = Modifier.size(36.dp)) {
+                // Play/pause button — disabled while Torneopal is driving
+                // the clock automatically (see clockControlEnabled).
+                FilledTonalIconButton(
+                    onClick  = onToggleClock,
+                    enabled  = clockControlEnabled,
+                    modifier = Modifier.size(36.dp)
+                ) {
                     Icon(
                         if (clockRunning) Icons.Default.Pause else Icons.Filled.PlayIcon,
                         contentDescription = if (clockRunning) "Pysäytä kello" else "Käynnistä kello",
                         modifier = Modifier.size(18.dp)
                     )
                 }
-                // Tappable time — tap to open the manual-edit dialog
+                // Tappable time — tap to open the manual-edit dialog. Always
+                // seeded/edited in real per-erä time (score.gameTimeSeconds)
+                // regardless of showTotalGameClock — only the displayed text
+                // (clockDisplaySeconds) changes with that setting.
                 Text(
-                    formatClockUi(score.gameTimeSeconds),
+                    formatClockUi(clockDisplaySeconds(score, showTotalGameClock, maxRoundTimeMinutes * 60)),
                     color      = if (clockRunning) textColor else textColor.copy(alpha = 0.7f),
                     fontSize   = 18.sp,
                     fontWeight = FontWeight.Bold,
@@ -2009,6 +2207,19 @@ private fun ExpandedScoreboardChip(
                         }
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 )
+                // Total vs per-erä display toggle — live during streaming,
+                // affects only what's rendered here and on the broadcast
+                // overlay (see StreamingUiState.showTotalGameClock).
+                FilledTonalIconButton(
+                    onClick  = onToggleTotalGameClock,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        Icons.Default.SwapHoriz,
+                        contentDescription = if (showTotalGameClock) "Näytä erän aika" else "Näytä kokonaisaika",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
                 // Reset clock to 0:00
                 FilledTonalIconButton(
                     onClick  = { onSetClockTime(0) },
@@ -2053,6 +2264,21 @@ private fun periodDisplayText(period: Period): String = when (period) {
     is Period.Intermission -> "Tauko"
     is Period.Finished     -> "Loppu"
     is Period.NotStarted   -> "Erä 1"   // default so label is visible from the start
+}
+
+/**
+ * [Score.gameTimeSeconds] is always per-erä elapsed time (0..maxRoundTimeSeconds)
+ * — see [com.example.salibandystreamingapp.infrastructure.torneopal.TorneopalMapper].
+ * When [showTotalGameClock] is on, add back the time from every completed
+ * prior erä so the operator's on-screen clock shows the same cumulative
+ * total Torneopal itself reports. Display-only: never used to seed the
+ * manual clock-edit dialog or +/- controls, which keep working against the
+ * real per-erä value regardless of this setting.
+ */
+private fun clockDisplaySeconds(score: Score, showTotalGameClock: Boolean, maxRoundTimeSeconds: Int): Int {
+    if (!showTotalGameClock) return score.gameTimeSeconds
+    val periodNumber = (score.period as? Period.InProgress)?.number ?: 1
+    return score.gameTimeSeconds + (periodNumber - 1).coerceAtLeast(0) * maxRoundTimeSeconds
 }
 
 private fun formatClockUi(totalSeconds: Int): String {
@@ -2202,6 +2428,89 @@ private fun ZoomControls(
         ) {
             Icon(Icons.Default.Remove, contentDescription = "Zoom out", tint = Color.White)
         }
+    }
+}
+
+/**
+ * Lets the operator pick which camera feeds the stream — the phone's back
+ * or front lens, or a connected external USB camera — at any time,
+ * including mid-stream (see StreamingViewModel.switchCameraSource).
+ * Mirrors the four-way camera choice on the Settings screen, but inline on
+ * the streaming screen itself so switching never requires navigating away
+ * (and tearing down the live preview Surface to do it).
+ */
+@Composable
+private fun CameraPickerPanel(
+    currentSource: CameraSource,
+    availableCameras: List<CameraOption>,
+    onSelect: (CameraSource) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bgColor   = Color(0xDD000000)
+    val textColor = Color.White
+    val externalDetected = availableCameras.any { it.source == CameraSource.EXTERNAL }
+
+    Column(
+        modifier = modifier
+            .widthIn(max = 220.dp)
+            .background(bgColor, RoundedCornerShape(10.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Camera", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            IconButton(onClick = onClose, modifier = Modifier.size(24.dp)) {
+                Icon(Icons.Default.Close, contentDescription = "Close", tint = textColor)
+            }
+        }
+
+        CameraSourceOptionRow("Automatic", CameraSource.AUTO, currentSource, onSelect)
+        CameraSourceOptionRow("Back camera", CameraSource.BUILT_IN_BACK, currentSource, onSelect)
+        CameraSourceOptionRow("Front camera", CameraSource.BUILT_IN_FRONT, currentSource, onSelect)
+        CameraSourceOptionRow("External (USB)", CameraSource.EXTERNAL, currentSource, onSelect)
+
+        Text(
+            text = if (externalDetected) "✓ External camera detected" else "No external camera detected right now",
+            color = if (externalDetected) Color(0xFF4CAF50) else textColor.copy(alpha = 0.6f),
+            fontSize = 10.sp,
+        )
+    }
+}
+
+@Composable
+private fun CameraSourceOptionRow(
+    label: String,
+    source: CameraSource,
+    currentSource: CameraSource,
+    onSelect: (CameraSource) -> Unit,
+) {
+    val selected = source == currentSource
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (selected) Color(0x33FFFFFF) else Color.Transparent)
+            .clickable(enabled = !selected) { onSelect(source) }
+            .padding(vertical = 6.dp, horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (selected) {
+            Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+        } else {
+            Spacer(Modifier.size(16.dp))
+        }
+        Text(
+            label,
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+        )
     }
 }
 

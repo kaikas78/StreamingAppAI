@@ -100,6 +100,9 @@ dependencies {
     // RTMP Streaming
     implementation(libs.root.encoder)
 
+    // USB/UVC external camera
+    implementation(libs.uvc.android)
+
     // Unit tests
     testImplementation(libs.junit.jupiter.api)
     testRuntimeOnly(libs.junit.jupiter.engine)

@@ -23,6 +23,7 @@ espressoCore = "3.6.1"
 navigationCompose = "2.8.5"
 coil = "2.7.0"
 rootEncoder = "2.4.7"
+uvcAndroid = "1.0.13"
 exifinterface = "1.4.2"
 
 [libraries]
@@ -77,6 +78,10 @@ coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coi
 
 # RTMP Streaming
 root-encoder = { group = "com.github.pedroSG94.RootEncoder", name = "library", version.ref = "rootEncoder" }
+
+# USB/UVC external camera (direct USB Host driver, bypassing Camera2 external-camera
+# support that most phones lack — see UsbUvcCameraAdapter). Published to Maven Central.
+uvc-android = { group = "com.herohan", name = "UVCAndroid", version.ref = "uvcAndroid" }
 
 # EXIF metadata (image orientation correction)
 androidx-exifinterface = { group = "androidx.exifinterface", name = "exifinterface", version.ref = "exifinterface" }

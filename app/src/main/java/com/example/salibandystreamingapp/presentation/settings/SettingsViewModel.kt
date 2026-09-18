@@ -5,12 +5,18 @@ import androidx.lifecycle.viewModelScope
 import com.example.salibandystreamingapp.domain.model.CameraOption
 import com.example.salibandystreamingapp.domain.model.CameraSource
 import com.example.salibandystreamingapp.domain.model.SavedStreamKey
+import com.example.salibandystreamingapp.domain.model.SavedTorneopalApiKey
+import com.example.salibandystreamingapp.domain.model.SavedTorneopalTeamId
 import com.example.salibandystreamingapp.domain.model.YouTubeBroadcast
 import com.example.salibandystreamingapp.domain.port.outbound.ConfigurationPort
 import com.example.salibandystreamingapp.domain.port.outbound.VideoCapturePort
 import com.example.salibandystreamingapp.domain.port.outbound.YouTubeApiPort
 import com.example.salibandystreamingapp.infrastructure.storage.db.SavedStreamKeyDao
 import com.example.salibandystreamingapp.infrastructure.storage.db.SavedStreamKeyEntity
+import com.example.salibandystreamingapp.infrastructure.storage.db.SavedTorneopalApiKeyDao
+import com.example.salibandystreamingapp.infrastructure.storage.db.SavedTorneopalApiKeyEntity
+import com.example.salibandystreamingapp.infrastructure.storage.db.SavedTorneopalTeamIdDao
+import com.example.salibandystreamingapp.infrastructure.storage.db.SavedTorneopalTeamIdEntity
 import com.example.salibandystreamingapp.infrastructure.youtube.OAuthStateManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,6 +39,8 @@ import javax.inject.Inject
 data class SettingsUiState(
     val youtubeStreamKey: String = "",
     val newStreamKeyName: String = "",
+    val newTorneopalApiKeyName: String = "",
+    val newTorneopalTeamIdName: String = "",
     val torneopalApiKey: String = "",
     val torneopalEnabled: Boolean = true,
     /** Torneopal `team_id` for this club's own team, e.g. "4758" — required so the game list can find your matches. */
@@ -51,6 +59,7 @@ data class SettingsUiState(
     val maxRoundTimeMinutes: Int = 20,
     val roundDisplayVisible: Boolean = true,
     val clockVisible: Boolean = true,
+    val showTotalGameClock: Boolean = false,
     // Replay
     val replayDurationSeconds: Int = 10,
     // Player rosters (CSV: "number,name" per line)
@@ -75,7 +84,9 @@ class SettingsViewModel @Inject constructor(
     private val videoCapturePort: VideoCapturePort,
     private val youTubeApiPort: YouTubeApiPort,
     private val oAuthStateManager: OAuthStateManager,
-    private val savedStreamKeyDao: SavedStreamKeyDao
+    private val savedStreamKeyDao: SavedStreamKeyDao,
+    private val savedTorneopalApiKeyDao: SavedTorneopalApiKeyDao,
+    private val savedTorneopalTeamIdDao: SavedTorneopalTeamIdDao
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
@@ -84,6 +95,21 @@ class SettingsViewModel @Inject constructor(
     /** All named stream keys the operator has saved, ordered alphabetically. */
     val savedStreamKeys: StateFlow<List<SavedStreamKey>> = savedStreamKeyDao.getAll()
         .map { list -> list.map { SavedStreamKey(id = it.id, name = it.name, key = it.key) } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** All named Torneopal API keys the operator has saved, ordered alphabetically. */
+    val savedTorneopalApiKeys: StateFlow<List<SavedTorneopalApiKey>> = savedTorneopalApiKeyDao.getAll()
+        .map { list -> list.map { SavedTorneopalApiKey(id = it.id, name = it.name, apiKey = it.apiKey) } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /**
+     * All named team_ids the operator has saved, across every saved API key. Each entry's
+     * [SavedTorneopalTeamId.apiKeyId] links it back to the [SavedTorneopalApiKey] it belongs
+     * to — one key can have several teams saved under it (e.g. a tournament host club running
+     * multiple teams), so the screen filters this list down to whichever key is currently active.
+     */
+    val savedTorneopalTeamIds: StateFlow<List<SavedTorneopalTeamId>> = savedTorneopalTeamIdDao.getAll()
+        .map { list -> list.map { SavedTorneopalTeamId(id = it.id, apiKeyId = it.apiKeyId, name = it.name, teamId = it.teamId) } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     init {
@@ -140,6 +166,7 @@ class SettingsViewModel @Inject constructor(
                     maxRoundTimeMinutes     = configurationPort.getMaxRoundTimeMinutes(),
                     roundDisplayVisible     = configurationPort.isRoundDisplayVisible(),
                     clockVisible            = configurationPort.isClockVisible(),
+                    showTotalGameClock      = configurationPort.isTotalGameClockDisplayEnabled(),
                     replayDurationSeconds   = configurationPort.getReplayDurationSeconds(),
                     homeTeamRosterCsv      = configurationPort.getHomeTeamRosterCsv(),
                     awayTeamRosterCsv      = configurationPort.getAwayTeamRosterCsv(),
@@ -266,6 +293,111 @@ class SettingsViewModel @Inject constructor(
         _uiState.update { it.copy(newStreamKeyName = "") }
     }
 
+    /**
+     * Activate a previously saved named API key as the current Torneopal API key.
+     * The current team_id is cleared, since a saved team_id under the *previous*
+     * key would no longer be the right one for this key's club/tournament.
+     */
+    fun selectSavedTorneopalApiKey(entry: SavedTorneopalApiKey) {
+        viewModelScope.launch {
+            configurationPort.saveTorneopalApiKey(entry.apiKey)
+            configurationPort.saveTorneopalTeamId("")
+            _uiState.update { it.copy(torneopalApiKey = entry.apiKey, torneopalTeamId = "", isSaved = false) }
+        }
+    }
+
+    /** Remove a saved named API key, and every team_id saved under it. Has no effect on whichever key is currently active. */
+    fun deleteSavedTorneopalApiKey(id: String) {
+        viewModelScope.launch {
+            savedTorneopalTeamIdDao.deleteByApiKeyId(id)
+            savedTorneopalApiKeyDao.deleteById(id)
+        }
+    }
+
+    fun onNewTorneopalApiKeyNameChange(name: String) {
+        _uiState.update { it.copy(newTorneopalApiKeyName = name) }
+    }
+
+    /**
+     * Save the value currently in the API Key field under [name] so it can be quickly
+     * re-selected later. If the current key value already matches a saved entry, that
+     * entry is renamed/updated in place instead of creating a duplicate.
+     */
+    fun saveCurrentTorneopalApiKeyAs(name: String) {
+        val trimmedName = name.trim()
+        val apiKey = _uiState.value.torneopalApiKey.trim()
+        if (trimmedName.isBlank() || apiKey.isBlank()) return
+        viewModelScope.launch {
+            val existingId = savedTorneopalApiKeys.value.firstOrNull { it.apiKey == apiKey }?.id
+            savedTorneopalApiKeyDao.upsert(
+                SavedTorneopalApiKeyEntity(
+                    id     = existingId ?: UUID.randomUUID().toString(),
+                    name   = trimmedName,
+                    apiKey = apiKey
+                )
+            )
+        }
+        _uiState.update { it.copy(newTorneopalApiKeyName = "") }
+    }
+
+    /**
+     * Activate a previously saved named team_id as the current Torneopal team_id, along
+     * with the Torneopal API key it was saved under (looked up via [entry]'s [SavedTorneopalTeamId.apiKeyId]
+     * so the two always travel together, even if the API Key field had since been edited).
+     */
+    fun selectSavedTorneopalTeamId(entry: SavedTorneopalTeamId) {
+        viewModelScope.launch {
+            val parentApiKey = savedTorneopalApiKeys.value.firstOrNull { it.id == entry.apiKeyId }?.apiKey
+            configurationPort.saveTorneopalTeamId(entry.teamId)
+            _uiState.update {
+                it.copy(
+                    torneopalTeamId = entry.teamId,
+                    torneopalApiKey = parentApiKey ?: it.torneopalApiKey,
+                    isSaved = false
+                )
+            }
+            if (parentApiKey != null) configurationPort.saveTorneopalApiKey(parentApiKey)
+        }
+    }
+
+    /** Remove a saved named team_id. Has no effect on whichever team_id is currently active. */
+    fun deleteSavedTorneopalTeamId(id: String) {
+        viewModelScope.launch { savedTorneopalTeamIdDao.deleteById(id) }
+    }
+
+    fun onNewTorneopalTeamIdNameChange(name: String) {
+        _uiState.update { it.copy(newTorneopalTeamIdName = name) }
+    }
+
+    /**
+     * Save the value currently in the Team ID field under [name], linked to whichever
+     * saved API key currently matches the API Key field — the API key must already be
+     * saved (via [saveCurrentTorneopalApiKeyAs]) since a team_id only makes sense in the
+     * context of the key/club it belongs to. No-ops silently if the current API key isn't
+     * a saved entry yet. If the current team_id value already matches a saved entry under
+     * the same key, that entry is renamed/updated in place instead of creating a duplicate.
+     */
+    fun saveCurrentTorneopalTeamIdAs(name: String) {
+        val trimmedName = name.trim()
+        val teamId = _uiState.value.torneopalTeamId.trim()
+        val apiKey = _uiState.value.torneopalApiKey.trim()
+        if (trimmedName.isBlank() || teamId.isBlank() || apiKey.isBlank()) return
+        val parentApiKeyId = savedTorneopalApiKeys.value.firstOrNull { it.apiKey == apiKey }?.id ?: return
+        viewModelScope.launch {
+            val existingId = savedTorneopalTeamIds.value
+                .firstOrNull { it.apiKeyId == parentApiKeyId && it.teamId == teamId }?.id
+            savedTorneopalTeamIdDao.upsert(
+                SavedTorneopalTeamIdEntity(
+                    id       = existingId ?: UUID.randomUUID().toString(),
+                    apiKeyId = parentApiKeyId,
+                    name     = trimmedName,
+                    teamId   = teamId
+                )
+            )
+        }
+        _uiState.update { it.copy(newTorneopalTeamIdName = "") }
+    }
+
     /** Remove stored YouTube tokens and clear the connected state. */
     fun disconnectYouTube() {
         viewModelScope.launch {
@@ -317,6 +449,7 @@ class SettingsViewModel @Inject constructor(
     fun onMaxRoundTimeChange(minutes: Int)                { _uiState.update { it.copy(maxRoundTimeMinutes = minutes, isSaved = false) } }
     fun onRoundDisplayVisibleChange(visible: Boolean)     { _uiState.update { it.copy(roundDisplayVisible = visible, isSaved = false) } }
     fun onClockVisibleChange(visible: Boolean)            { _uiState.update { it.copy(clockVisible = visible, isSaved = false) } }
+    fun onShowTotalGameClockChange(enabled: Boolean)      { _uiState.update { it.copy(showTotalGameClock = enabled, isSaved = false) } }
     fun onReplayDurationChange(seconds: Int)              { _uiState.update { it.copy(replayDurationSeconds = seconds, isSaved = false) } }
     fun onHomeTeamRosterCsvChange(csv: String)            { _uiState.update { it.copy(homeTeamRosterCsv = csv, isSaved = false) } }
     fun onAwayTeamRosterCsvChange(csv: String)            { _uiState.update { it.copy(awayTeamRosterCsv = csv, isSaved = false) } }
@@ -340,6 +473,7 @@ class SettingsViewModel @Inject constructor(
                 configurationPort.saveMaxRoundTimeMinutes(maxRoundTimeMinutes)
                 configurationPort.setRoundDisplayVisible(roundDisplayVisible)
                 configurationPort.setClockVisible(clockVisible)
+                configurationPort.setTotalGameClockDisplayEnabled(showTotalGameClock)
                 configurationPort.saveReplayDurationSeconds(replayDurationSeconds)
                 configurationPort.saveHomeTeamRosterCsv(homeTeamRosterCsv)
                 configurationPort.saveAwayTeamRosterCsv(awayTeamRosterCsv)

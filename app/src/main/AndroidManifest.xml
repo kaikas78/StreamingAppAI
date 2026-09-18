@@ -15,6 +15,10 @@
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
 
     <uses-feature android:name="android.hardware.camera" android:required="true" />
+    <!-- USB Host ("OTG") mode, needed to talk to a UVC USB camera directly.
+         required="false" so the app still installs on phones without USB Host
+         support (they just fall back to the built-in camera). -->
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
     <application
@@ -36,6 +40,7 @@
             android:label="@string/app_name"
             android:launchMode="singleTop"
             android:theme="@style/Theme.SalibandyStreamingApp"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             tools:targetApi="31">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

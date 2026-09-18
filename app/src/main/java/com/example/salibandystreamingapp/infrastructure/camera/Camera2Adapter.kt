@@ -23,7 +23,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import javax.inject.Inject
 
 class Camera2Adapter @Inject constructor(
-    @ApplicationContext private val context: Context
+    @ApplicationContext private val context: Context,
+    private val usbUvcCameraAdapter: UsbUvcCameraAdapter
 ) : VideoCapturePort {
 
     private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -39,6 +40,13 @@ class Camera2Adapter @Inject constructor(
     /** Surfaces passed to the most recent [startPreview] call — needed to rebuild the request on zoom change. */
     private var activeSurfaces: List<Surface> = emptyList()
 
+    /**
+     * True when the most recent [startPreview] routed to [usbUvcCameraAdapter]
+     * (a direct-USB UVC camera) rather than Camera2 — see [shouldUseUsbUvcCamera].
+     * Every other method that needs to know "which camera is active" reads this.
+     */
+    private var usingUsbUvcCamera = false
+
     private val _frames = MutableSharedFlow<VideoFrame>(extraBufferCapacity = 1)
     override val frames: Flow<VideoFrame> = _frames.asSharedFlow()
 
@@ -47,6 +55,7 @@ class Camera2Adapter @Inject constructor(
 
     override fun setResolution(resolution: VideoResolution) {
         currentResolution = resolution
+        if (usingUsbUvcCamera) usbUvcCameraAdapter.setResolution(resolution)
     }
 
     /**
@@ -65,6 +74,20 @@ class Camera2Adapter @Inject constructor(
     @SuppressLint("MissingPermission")
     override fun startPreview(surfaces: List<Surface>) {
         if (surfaces.isEmpty()) return
+
+        if (shouldUseUsbUvcCamera()) {
+            // Route to the direct-USB UVC path instead of Camera2 — make sure
+            // any previously-open Camera2 session/device is torn down first.
+            captureSession?.close(); captureSession = null
+            cameraDevice?.close();   cameraDevice   = null
+            usingUsbUvcCamera = true
+            activeSurfaces = surfaces
+            usbUvcCameraAdapter.startPreview(surfaces)
+            return
+        }
+        usingUsbUvcCamera = false
+        usbUvcCameraAdapter.stopPreview()
+
         activeSurfaces = surfaces
         // Close any existing session/device before reopening.
         captureSession?.close(); captureSession = null
@@ -124,6 +147,7 @@ class Camera2Adapter @Inject constructor(
     }
 
     override fun stopPreview() {
+        if (usingUsbUvcCamera) usbUvcCameraAdapter.stopPreview()
         captureSession?.close(); captureSession = null
         cameraDevice?.close();   cameraDevice   = null
     }
@@ -134,7 +158,35 @@ class Camera2Adapter @Inject constructor(
 
     override fun getAvailableCameras(): List<CameraOption> {
         val ids = try { cameraManager.cameraIdList } catch (_: Exception) { return emptyList() }
-        return ids.mapNotNull { id -> cameraOptionFor(id) }
+        val camera2Options = ids.mapNotNull { id -> cameraOptionFor(id) }
+        // Only surface the direct-USB UVC camera as an option when Camera2 itself
+        // doesn't already report a LENS_FACING_EXTERNAL device for it — never list
+        // the same physical USB camera twice.
+        if (camera2Options.any { it.source == CameraSource.EXTERNAL }) return camera2Options
+        val usbOption = usbUvcCameraAdapter.getCameraOption() ?: return camera2Options
+        return camera2Options + usbOption
+    }
+
+    /**
+     * True if a genuine Camera2 `LENS_FACING_EXTERNAL` device is currently
+     * reported — i.e. this phone's own camera HAL supports the connected USB
+     * camera natively. See [UsbUvcCameraAdapter]'s class doc for why most
+     * phones never do.
+     */
+    private fun hasCamera2ExternalCamera(): Boolean {
+        val ids = try { cameraManager.cameraIdList } catch (_: Exception) { return false }
+        return idsFacing(ids, CameraSource.EXTERNAL).isNotEmpty()
+    }
+
+    /**
+     * True when the operator wants an external camera ([CameraSource.EXTERNAL]
+     * or [CameraSource.AUTO]), Camera2 itself doesn't see one natively, but a
+     * USB/UVC camera is plugged in and reachable via [usbUvcCameraAdapter]'s
+     * direct-USB path.
+     */
+    private fun shouldUseUsbUvcCamera(): Boolean {
+        val wantsExternal = cameraSource == CameraSource.EXTERNAL || cameraSource == CameraSource.AUTO
+        return wantsExternal && !hasCamera2ExternalCamera() && usbUvcCameraAdapter.hasConnectedDevice()
     }
 
     private fun cameraOptionFor(id: String): CameraOption? {
@@ -222,24 +274,35 @@ class Camera2Adapter @Inject constructor(
      *   Portrait  → 90° CCW  (scene appears upright in the 1920 × 1080 frame)
      *   Landscape → 90° CCW  (same correction; sensor layout unchanged)
      */
-    override fun getVideoRotationDegrees(): Int = try {
-        val cameraId = getActiveCameraId() ?: return 0
-        val characteristics = cameraManager.getCameraCharacteristics(cameraId)
-        characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
-    } catch (_: Exception) {
-        // Fallback: return 0 if camera metadata is unavailable. A safe
-        // default is better than crashing and preventing the stream from
-        // starting (stream will run but may appear rotated on that device).
-        0
+    override fun getVideoRotationDegrees(): Int {
+        if (usingUsbUvcCamera) return usbUvcCameraAdapter.getVideoRotationDegrees()
+        return try {
+            val cameraId = getActiveCameraId() ?: return 0
+            val characteristics = cameraManager.getCameraCharacteristics(cameraId)
+            characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
+        } catch (_: Exception) {
+            // Fallback: return 0 if camera metadata is unavailable. A safe
+            // default is better than crashing and preventing the stream from
+            // starting (stream will run but may appear rotated on that device).
+            0
+        }
     }
 
-    override fun getMaxZoomRatio(): Float = try {
-        val cameraId = getActiveCameraId() ?: return 1.0f
-        val characteristics = cameraManager.getCameraCharacteristics(cameraId)
-        characteristics.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1.0f
-    } catch (_: Exception) { 1.0f }
+    override fun getMaxZoomRatio(): Float {
+        if (usingUsbUvcCamera) return usbUvcCameraAdapter.getMaxZoomRatio()
+        return try {
+            val cameraId = getActiveCameraId() ?: return 1.0f
+            val characteristics = cameraManager.getCameraCharacteristics(cameraId)
+            characteristics.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1.0f
+        } catch (_: Exception) { 1.0f }
+    }
 
     override fun setZoomRatio(ratio: Float) {
+        if (usingUsbUvcCamera) {
+            currentZoomRatio = ratio.coerceIn(1.0f, usbUvcCameraAdapter.getMaxZoomRatio())
+            usbUvcCameraAdapter.setZoomRatio(currentZoomRatio)
+            return
+        }
         val clamped = ratio.coerceIn(1.0f, getMaxZoomRatio())
         currentZoomRatio = clamped
         // Update the repeating request on the open session without reopening the camera.
@@ -288,6 +351,7 @@ class Camera2Adapter @Inject constructor(
     }
 
     private fun getCameraResolutions(): List<VideoResolution> {
+        if (usingUsbUvcCamera) return usbUvcCameraAdapter.getSupportedResolutions()
         val cameraId = getActiveCameraId() ?: return emptyList()
         val characteristics = cameraManager.getCameraCharacteristics(cameraId)
         val streamConfigMap = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)

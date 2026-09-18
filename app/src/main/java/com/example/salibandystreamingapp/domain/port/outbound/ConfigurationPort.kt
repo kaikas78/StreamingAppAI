@@ -51,6 +51,16 @@ interface ConfigurationPort {
     /** Whether the game clock is shown in the scoreboard overlay. Default: true. */
     suspend fun isClockVisible(): Boolean
     suspend fun setClockVisible(visible: Boolean)
+    /**
+     * Whether the on-screen game clock shows TOTAL elapsed time since
+     * kickoff (Torneopal's own convention — keeps counting up across erä
+     * boundaries, e.g. 20:00-40:00 through erä 2 with 20-minute eräs)
+     * instead of resetting to 0:00 at the start of each erä. Toggleable
+     * live during streaming (tap the clock display's swap icon). Default:
+     * false (0:00 up to the max round time, within each erä).
+     */
+    suspend fun isTotalGameClockDisplayEnabled(): Boolean
+    suspend fun setTotalGameClockDisplayEnabled(enabled: Boolean)
 
     // ── Replay ────────────────────────────────────────────────────────────
     /** Duration of the instant replay in seconds (5–20). Default: 10. */

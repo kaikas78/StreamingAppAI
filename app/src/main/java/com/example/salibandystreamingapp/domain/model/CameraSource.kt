@@ -4,19 +4,26 @@ package com.example.salibandystreamingapp.domain.model
  * Which camera the app should try to stream from.
  *
  * [EXTERNAL] targets a USB/UVC video camera connected via a USB-C OTG
- * adapter. Android exposes such a camera through the Camera2 API as a device
- * whose [android.hardware.camera2.CameraCharacteristics.LENS_FACING] is
- * `LENS_FACING_EXTERNAL` — this is standard Camera2 behaviour, not a
- * third-party integration, but *whether* a given phone's camera HAL actually
- * surfaces a connected USB camera this way varies by manufacturer and Android
- * version. If none shows up in the camera picker in Settings after plugging
- * one in, that phone's camera stack doesn't support it and there is no
- * app-level workaround.
+ * adapter, via either of two mechanisms, tried in this order (see
+ * [com.example.salibandystreamingapp.infrastructure.camera.Camera2Adapter]):
  *
- * [AUTO] prefers a currently-connected external camera and falls back to the
- * built-in back camera when none is connected — this is the default so a USB
- * camera "just works" when plugged in without the operator having to change
- * a setting first.
+ *  1. Camera2's own external-camera support: Android exposes such a camera
+ *     as a device whose [android.hardware.camera2.CameraCharacteristics.LENS_FACING]
+ *     is `LENS_FACING_EXTERNAL` — standard Camera2 behaviour, but only a
+ *     minority of phones' camera stacks actually surface a connected USB
+ *     camera this way; support varies by manufacturer and Android version.
+ *  2. A direct-USB UVC driver (see
+ *     [com.example.salibandystreamingapp.infrastructure.camera.UsbUvcCameraAdapter]),
+ *     used automatically as a fallback whenever Camera2 doesn't see the
+ *     camera itself. This works on essentially any phone with USB Host
+ *     ("OTG") support, since it talks to the camera directly rather than
+ *     relying on the phone's camera HAL to know about it. The only phones
+ *     this still can't help are ones with no USB Host support at all.
+ *
+ * [AUTO] prefers a currently-connected external camera (via either mechanism
+ * above) and falls back to the built-in back camera when none is connected —
+ * this is the default so a USB camera "just works" when plugged in without
+ * the operator having to change a setting first.
  */
 enum class CameraSource {
     AUTO,
