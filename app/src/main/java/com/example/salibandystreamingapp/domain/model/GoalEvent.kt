@@ -9,6 +9,9 @@ data class Player(
     val name: String,
 )
 
+/** Which side scored — matches Torneopal's own "A" (home) / "B" (away) event field. */
+enum class GoalScoringTeam { HOME, AWAY }
+
 /**
  * A single goal event returned by the Torneopal goals endpoint.
  *
@@ -18,6 +21,10 @@ data class Player(
  * @param awayGoals Cumulative away score after this goal.
  * @param period   Period in which the goal was scored.
  * @param gameTimeSeconds  Time within the period at which the goal was scored.
+ * @param scoringTeam  Which side scored, if Torneopal reported it. Null when
+ *   the source event didn't include a recognizable team side (e.g. manual
+ *   score mode, or an unexpected API value) — the goal banner just omits
+ *   the team name in that case rather than guessing.
  */
 data class GoalEvent(
     val scorer: Player,
@@ -26,4 +33,5 @@ data class GoalEvent(
     val awayGoals: Int,
     val period: Period,
     val gameTimeSeconds: Int,
+    val scoringTeam: GoalScoringTeam? = null,
 )

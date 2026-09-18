@@ -37,7 +37,13 @@ class GoalBannerRenderer(
         textAlign = Paint.Align.CENTER
     }
 
-    fun render(event: GoalEvent): Bitmap {
+    /**
+     * @param scoringTeamShortName  The scoring side's short team name (e.g.
+     *   "O2JKL"), resolved by the caller — [GoalEvent] itself only knows
+     *   which SIDE scored ([GoalEvent.scoringTeam]), not team names. Null
+     *   omits it, falling back to a bare "MAALI!" header.
+     */
+    fun render(event: GoalEvent, scoringTeamShortName: String? = null): Bitmap {
         val bm     = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bm)
         val cx     = width / 2f
@@ -47,19 +53,20 @@ class GoalBannerRenderer(
         val scorer     = event.scorer
         val assist     = event.assist
         val hasAssist  = assist != null
+        val title      = if (scoringTeamShortName.isNullOrBlank()) "MAALI!" else "MAALI! $scoringTeamShortName"
 
         if (hasAssist) {
-            // Two lines: MAALI! on top, player info below
-            canvas.drawText("MAALI!", cx, 52f, titlePaint)
+            // Two lines: MAALI! [TEAM] on top, player info below
+            canvas.drawText(title, cx, 52f, titlePaint)
             val playerLine = "#${scorer.number}  ${scorer.name}  (#${assist!!.number} ${assist.name})"
             canvas.drawText(playerLine, cx, 90f, playerPaint)
         } else if (scorer.name.isNotBlank()) {
-            // Two lines: MAALI! + scorer only
-            canvas.drawText("MAALI!", cx, 52f, titlePaint)
+            // Two lines: MAALI! [TEAM] + scorer only
+            canvas.drawText(title, cx, 52f, titlePaint)
             canvas.drawText("#${scorer.number}  ${scorer.name}", cx, 90f, playerPaint)
         } else {
-            // Single line: just MAALI! centred vertically
-            canvas.drawText("MAALI!", cx, height / 2f + titlePaint.textSize / 3f, titlePaint)
+            // Single line: just MAALI! [TEAM] centred vertically
+            canvas.drawText(title, cx, height / 2f + titlePaint.textSize / 3f, titlePaint)
         }
 
         return bm

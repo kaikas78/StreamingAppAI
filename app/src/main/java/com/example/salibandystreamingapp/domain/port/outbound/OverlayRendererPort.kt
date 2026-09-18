@@ -33,8 +33,13 @@ interface OverlayRendererPort {
     /**
      * Show or hide the goal banner at the bottom of the stream.
      * Pass [event] to display scorer/assist; pass null to hide the banner.
+     * [scoringTeamShortName] is the scoring side's short team name (e.g.
+     * "O2JKL"), resolved by the caller from [event]'s
+     * [com.example.salibandystreamingapp.domain.model.GoalEvent.scoringTeam]
+     * against the current game's actual team names — shown next to the
+     * "MAALI!" header when present.
      */
-    fun updateGoalBanner(event: GoalEvent?)
+    fun updateGoalBanner(event: GoalEvent?, scoringTeamShortName: String? = null)
 
     /**
      * Show or hide the "REPLAY" badge in the upper-left corner of the stream.

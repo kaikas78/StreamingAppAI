@@ -193,12 +193,12 @@ class OpenGlOverlayAdapter @Inject constructor(
         }
     }
 
-    override fun updateGoalBanner(event: GoalEvent?) {
+    override fun updateGoalBanner(event: GoalEvent?, scoringTeamShortName: String?) {
         if (event == null) {
             glHandler.post { showGoalBanner = false }
             return
         }
-        val bitmap = goalBannerRenderer.render(event)   // cheap Canvas draw, off-GL-thread is fine
+        val bitmap = goalBannerRenderer.render(event, scoringTeamShortName)   // cheap Canvas draw, off-GL-thread is fine
         glHandler.post {
             pendingGoalBannerBitmap?.recycle()
             pendingGoalBannerBitmap = bitmap
