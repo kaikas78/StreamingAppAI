@@ -154,7 +154,7 @@ fun OverlaySettingsScreen(
                         "goals while streaming. Lower values notice a goal sooner but " +
                         "call the API more often; higher values are gentler on the API " +
                         "but goals/clock corrections show up a bit later. Penalties " +
-                        "("jäähy") aren't affected — they're always fetched on demand " +
+                        "(jäähy) aren't affected — they're always fetched on demand " +
                         "with the dedicated penalty button, never polled automatically.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
