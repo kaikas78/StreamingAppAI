@@ -292,10 +292,14 @@ fun StreamingScreen(
         // manually toggling it would just get overwritten by the next
         // correction — the button is disabled instead of letting that
         // happen silently.
-        val clockManuallyControllable = !uiState.torneopalEnabled ||
-            uiState.manualClockOverrideEnabled ||
-            uiState.manualScoreOverrideEnabled ||
-            uiState.clockPausedForGoal
+        // Always true now: the operator can pause/resume the clock by hand
+        // at any time, even while Torneopal is driving it automatically.
+        // Pressing pause while automatic mode is active sets
+        // StreamingUiState.clockOperatorPaused so the next startScoreSync
+        // poll tick doesn't immediately start the clock back up underneath
+        // them; pressing play (startClock, any path) clears it again. See
+        // that flag's KDoc for the full reasoning.
+        val clockManuallyControllable = true
 
         // ── Layer 1: full-screen camera with pinch-to-zoom ──────────────────
         // NOTE: only camera frames + the OpenGL scoreboard/ad overlays reach YouTube.
@@ -331,18 +335,38 @@ fun StreamingScreen(
             )
         }
 
-        // ── Layer 2b: zoom controls (phone screen only) ──────────────────────
-        // Visible only when the camera supports zoom (maxZoomRatio > 1.0).
-        if (uiState.maxZoomRatio > 1.0f) {
-            ZoomControls(
-                zoomRatio    = uiState.zoomRatio,
-                maxZoomRatio = uiState.maxZoomRatio,
-                onZoomIn     = { viewModel.smoothZoomTo(uiState.zoomRatio + 0.5f) },
-                onZoomOut    = { viewModel.smoothZoomTo(uiState.zoomRatio - 0.5f) },
-                modifier     = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 12.dp)
-            )
+        // ── Layer 2b: zoom controls + penalty trigger (phone screen only) ────
+        // Stacked together, vertically centred on the right edge — the
+        // penalty ("jäähy") button used to sit top-end and partly overlap
+        // the top bar's Overlay Settings icon; anchoring it here, right
+        // below zoom, gives it a spot that's always clear regardless of how
+        // many icons the top bar grows to.
+        Column(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Visible only when the camera supports zoom (maxZoomRatio > 1.0).
+            if (uiState.maxZoomRatio > 1.0f) {
+                ZoomControls(
+                    zoomRatio    = uiState.zoomRatio,
+                    maxZoomRatio = uiState.maxZoomRatio,
+                    onZoomIn     = { viewModel.smoothZoomTo(uiState.zoomRatio + 0.5f) },
+                    onZoomOut    = { viewModel.smoothZoomTo(uiState.zoomRatio - 0.5f) },
+                )
+            }
+            // Always shown, mirroring GoalTrackerChip's collapsed button — what
+            // tapping it does depends on the mode (see togglePenaltyTracker's
+            // KDoc): an on-demand Torneopal pull when enabled, or opens the
+            // manual single-player picker below when disabled.
+            FilledTonalIconButton(
+                onClick  = viewModel::togglePenaltyTracker,
+                modifier = Modifier.size(40.dp)
+            ) {
+                Icon(Icons.Default.Warning, contentDescription = "Jaahy", tint = Color.White)
+            }
         }
 
         // ── Layer 2c: camera picker toggle + panel (phone screen only) ───────
@@ -567,25 +591,6 @@ fun StreamingScreen(
             )
         }
 
-        // ── Layer 4a2: manual penalty ("jäähy") trigger button ──────────────
-        // Phone-screen only — a simple one-shot fetch, unlike the multi-step
-        // GoalTrackerChip: penalties have no score-change signal to detect
-        // automatically, so the operator presses this right after seeing a
-        // penalty called on the ice and the app fetches the latest one from
-        // Torneopal. Only useful when Torneopal is actually the data source.
-        if (uiState.torneopalEnabled) {
-            IconButton(
-                onClick = viewModel::fetchLastPenaltyAndShowBanner,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 60.dp, end = 12.dp)
-                    .size(40.dp)
-                    .background(Color.Black.copy(alpha = 0.45f), CircleShape)
-            ) {
-                Icon(Icons.Default.Warning, contentDescription = "Merkitse jäähy", tint = Color.White)
-            }
-        }
-
         // ── Layer 4b: manual goal tracker chip ──────────────────────────────
         // Phone-screen only — shows a collapsible player-picker for recording
         // goals manually. Not rendered into the YouTube stream.
@@ -632,6 +637,25 @@ fun StreamingScreen(
                     }
                 )
         )
+
+        // ── Layer 4c: manual penalty tracker chip ────────────────────────────
+        // Phone-screen only — single-step version of GoalTrackerChip (one
+        // player, no passer, since a penalty only involves one player). Only
+        // ever expanded while Torneopal is disabled — see
+        // togglePenaltyTracker's KDoc — so collapsed is a 0-size placeholder
+        // (the actual trigger button lives with the zoom controls, Layer 2b)
+        // and this composable only renders anything once expanded.
+        if (uiState.penaltyTrackerExpanded) {
+            PenaltyTrackerChip(
+                homeRoster       = uiState.homeRoster,
+                awayRoster       = uiState.awayRoster,
+                onSelectPlayer   = viewModel::selectPenaltyPlayer,
+                onCancel         = viewModel::cancelPenaltySelection,
+                modifier         = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+            )
+        }
 
         // ── Layer 5: goal notification banner (phone screen only) ───────────
         if (uiState.goalBannerVisible) {
@@ -1456,6 +1480,122 @@ private fun GoalTrackerChip(
                                             }
                                         },
                                         enabled        = !isScorerSelected,
+                                        modifier       = Modifier.width(62.dp),
+                                        contentPadding = playerButtonPadding,
+                                    ) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text(
+                                                "#${slot.number}",
+                                                fontSize   = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines   = 1
+                                            )
+                                            Text(
+                                                slot.name.split(" ").last(),
+                                                fontSize = 8.sp,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── Cancel — fixed at the bottom, always reachable ────────────────
+            OutlinedButton(
+                onClick  = onCancel,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Peruuta", color = textColor.copy(alpha = 0.7f), fontSize = 11.sp)
+            }
+        }
+    }
+}
+
+// ── Manual penalty tracker chip ───────────────────────────────────────────────
+//
+// Single-step version of GoalTrackerChip above: tap a player (or the "?"
+// unknown-player slot) and the penalty is recorded immediately — there is
+// no second "passer" step, since a penalty only ever involves one player.
+// Collapsed state doesn't apply here (the trigger button lives elsewhere,
+// with the zoom controls) — this composable only ever renders expanded.
+
+@Composable
+private fun PenaltyTrackerChip(
+    homeRoster: List<Player>,
+    awayRoster: List<Player>,
+    /** Called with the tapped player (null = unknown player) and whether they're on the home team. */
+    onSelectPlayer: (Player?, Boolean) -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bgColor   = Color(0xDD000000)
+    val textColor = Color.White
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(bgColor, RoundedCornerShape(10.dp))
+            .padding(10.dp)
+            .heightIn(max = 480.dp)
+    ) {
+        val slotWidth = 66.dp // 62dp button + 4dp spacing
+        val columnsPerRow = (maxWidth / slotWidth).toInt().coerceIn(4, 10)
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Jaahy — valitse pelaaja", color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                for ((teamLabel, roster) in listOf("Koti" to homeRoster, "Vieras" to awayRoster)) {
+                    val isHomeTeam = teamLabel == "Koti"
+                    Text(
+                        teamLabel,
+                        color      = textColor.copy(alpha = 0.55f),
+                        fontSize   = 10.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    val playerButtonPadding = androidx.compose.foundation.layout.PaddingValues(
+                        horizontal = 4.dp, vertical = 4.dp
+                    )
+                    // Combine players with a sentinel null to represent the unknown slot
+                    val slots: List<Player?> = roster + listOf(null)
+                    slots.chunked(columnsPerRow).forEach { rowSlots ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for (slot in rowSlots) {
+                                if (slot == null) {
+                                    // ── Unknown player slot ───────────────────
+                                    OutlinedButton(
+                                        onClick        = { onSelectPlayer(null, isHomeTeam) },
+                                        modifier       = Modifier.width(62.dp),
+                                        contentPadding = playerButtonPadding,
+                                    ) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text(
+                                                "?",
+                                                fontSize   = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color      = textColor.copy(alpha = 0.75f),
+                                                maxLines   = 1
+                                            )
+                                            Text(
+                                                "Tuntem.",
+                                                fontSize = 8.sp,
+                                                color    = textColor.copy(alpha = 0.75f),
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    FilledTonalButton(
+                                        onClick        = { onSelectPlayer(slot, isHomeTeam) },
                                         modifier       = Modifier.width(62.dp),
                                         contentPadding = playerButtonPadding,
                                     ) {

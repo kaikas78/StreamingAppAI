@@ -55,6 +55,20 @@ data class MatchDetailDto(
      * smaller `getMatches` poll, never continuously.
      */
     @SerialName("events") val events: List<MatchEventDto> = emptyList(),
+    /**
+     * Length of each period in seconds, index 0 is an unused placeholder
+     * (observed as `0`) with the real per-period lengths starting at index
+     * 1 — e.g. `[0, 900, 900, 900]` for three 15-minute (900s) periods.
+     * Confirmed by live testing against a real in-progress match (September
+     * 2026); Torneopal also exposes the same value pre-multiplied in
+     * minutes as top-level `period_min`, but the array is what the operator
+     * asked this to read from, and it's the form that could in principle
+     * vary per period (e.g. a shorter overtime) even though that's never
+     * been observed. See [TorneopalMapper] for how this becomes the app's
+     * single `maxRoundTimeSeconds` value — every period is still assumed
+     * uniform length, same as the rest of the app's clock model.
+     */
+    @SerialName("period_lengths_sec") val periodLengthsSec: List<Int> = emptyList(),
 )
 
 /** Envelope for `getMatch`: `{"call": {...}, "match": {...}}` — same shape as every other real Taso API method. */

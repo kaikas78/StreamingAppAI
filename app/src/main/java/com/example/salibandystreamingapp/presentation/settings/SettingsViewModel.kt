@@ -55,6 +55,9 @@ data class SettingsUiState(
     val goalBannerBgColor: String = "#CC000000",
     val goalBannerTextColor: String = "#FFFFFFFF",
     val goalBannerDurationSeconds: Int = 15,
+    // Penalty (jaahy) notification
+    /** See ConfigurationPort.isPenaltyNotificationEnabled. Reuses the goal banner's colors/duration. */
+    val penaltyNotificationEnabled: Boolean = true,
     // Game clock
     val maxRoundTimeMinutes: Int = 20,
     val roundDisplayVisible: Boolean = true,
@@ -163,6 +166,7 @@ class SettingsViewModel @Inject constructor(
                     goalBannerBgColor          = configurationPort.getGoalBannerBgColor(),
                     goalBannerTextColor        = configurationPort.getGoalBannerTextColor(),
                     goalBannerDurationSeconds  = configurationPort.getGoalBannerDurationSeconds().coerceIn(5, 20),
+                    penaltyNotificationEnabled = configurationPort.isPenaltyNotificationEnabled(),
                     maxRoundTimeMinutes     = configurationPort.getMaxRoundTimeMinutes(),
                     roundDisplayVisible     = configurationPort.isRoundDisplayVisible(),
                     clockVisible            = configurationPort.isClockVisible(),
@@ -446,6 +450,7 @@ class SettingsViewModel @Inject constructor(
     fun onGoalBannerBgColorChange(color: String)          { _uiState.update { it.copy(goalBannerBgColor = color, isSaved = false) } }
     fun onGoalBannerTextColorChange(color: String)        { _uiState.update { it.copy(goalBannerTextColor = color, isSaved = false) } }
     fun onGoalBannerDurationChange(seconds: Int)          { _uiState.update { it.copy(goalBannerDurationSeconds = seconds, isSaved = false) } }
+    fun onPenaltyNotificationEnabledChange(enabled: Boolean) { _uiState.update { it.copy(penaltyNotificationEnabled = enabled, isSaved = false) } }
     fun onMaxRoundTimeChange(minutes: Int)                { _uiState.update { it.copy(maxRoundTimeMinutes = minutes, isSaved = false) } }
     fun onRoundDisplayVisibleChange(visible: Boolean)     { _uiState.update { it.copy(roundDisplayVisible = visible, isSaved = false) } }
     fun onClockVisibleChange(visible: Boolean)            { _uiState.update { it.copy(clockVisible = visible, isSaved = false) } }
@@ -470,6 +475,7 @@ class SettingsViewModel @Inject constructor(
                 configurationPort.saveGoalBannerBgColor(goalBannerBgColor)
                 configurationPort.saveGoalBannerTextColor(goalBannerTextColor)
                 configurationPort.saveGoalBannerDurationSeconds(goalBannerDurationSeconds)
+                configurationPort.setPenaltyNotificationEnabled(penaltyNotificationEnabled)
                 configurationPort.saveMaxRoundTimeMinutes(maxRoundTimeMinutes)
                 configurationPort.setRoundDisplayVisible(roundDisplayVisible)
                 configurationPort.setClockVisible(clockVisible)

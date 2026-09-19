@@ -27,4 +27,13 @@ data class PenaltyEvent(
     val penalizedTeam: MatchTeamSide? = null,
     val period: Period,
     val gameTimeSeconds: Int,
+    /**
+     * Torneopal's own event_id for this penalty, used only to tell one
+     * penalty apart from the next when auto-detecting a new one on every
+     * score-sync poll tick (see StreamingViewModel.checkForNewPenalty) —
+     * there's no score-delta equivalent for penalties the way there is for
+     * goals. Empty for a manually-entered penalty (Torneopal disabled),
+     * which has no Torneopal event behind it at all.
+     */
+    val eventId: String = "",
 )

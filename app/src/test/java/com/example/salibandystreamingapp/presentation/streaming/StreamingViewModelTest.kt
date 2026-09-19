@@ -11,6 +11,7 @@ import com.example.salibandystreamingapp.domain.model.Team
 import com.example.salibandystreamingapp.domain.model.TeamId
 import com.example.salibandystreamingapp.domain.port.inbound.FetchLastGoalUseCase
 import com.example.salibandystreamingapp.domain.port.inbound.FetchLastPenaltyUseCase
+import com.example.salibandystreamingapp.domain.port.inbound.FetchPeriodLengthUseCase
 import com.example.salibandystreamingapp.domain.port.inbound.StartStreamUseCase
 import com.example.salibandystreamingapp.domain.port.inbound.StopStreamUseCase
 import com.example.salibandystreamingapp.domain.port.inbound.SyncScoreUseCase
@@ -55,6 +56,7 @@ class StreamingViewModelTest {
     private lateinit var updateScoreManuallyUseCase: UpdateScoreManuallyUseCase
     private lateinit var fetchLastGoalUseCase: FetchLastGoalUseCase
     private lateinit var fetchLastPenaltyUseCase: FetchLastPenaltyUseCase
+    private lateinit var fetchPeriodLengthUseCase: FetchPeriodLengthUseCase
     private lateinit var configurationPort: ConfigurationPort
     private lateinit var youTubeApiPort: YouTubeApiPort
     private lateinit var streamPublisherPort: StreamPublisherPort
@@ -107,6 +109,9 @@ class StreamingViewModelTest {
         fetchLastPenaltyUseCase    = mockk {
             coEvery { execute(any()) } returns Result.success(null)
         }
+        fetchPeriodLengthUseCase   = mockk {
+            coEvery { execute(any()) } returns Result.success(null)
+        }
         // relaxed = true lets unconfigured suspend methods return sensible defaults
         // (false for Boolean, "" for String, etc.) without explicit stubs for every call.
         configurationPort = mockk(relaxed = true) {
@@ -140,7 +145,8 @@ class StreamingViewModelTest {
         }
         viewModel = StreamingViewModel(
             startStreamUseCase, stopStreamUseCase, syncScoreUseCase,
-            updateScoreManuallyUseCase, fetchLastGoalUseCase, fetchLastPenaltyUseCase, configurationPort,
+            updateScoreManuallyUseCase, fetchLastGoalUseCase, fetchLastPenaltyUseCase, fetchPeriodLengthUseCase,
+            configurationPort,
             youTubeApiPort, streamPublisherPort, videoCapturePort, videoEncoderPort,
             audioEncoderPort, overlayRendererPort, assetStoragePort, replayStoragePort,
             savedTeamDao

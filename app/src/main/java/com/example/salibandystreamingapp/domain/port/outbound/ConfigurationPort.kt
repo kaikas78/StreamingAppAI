@@ -109,6 +109,18 @@ interface ConfigurationPort {
     /** Whether the goal scorer / assist banner should be shown after each goal. */
     suspend fun isGoalNotificationEnabled(): Boolean
     suspend fun setGoalNotificationEnabled(enabled: Boolean)
+    /**
+     * Whether the penalty (jaahy) banner should be shown automatically when
+     * StreamingViewModel.startScoreSync notices a new one in Torneopal's
+     * event log, the same way isGoalNotificationEnabled gates the automatic
+     * goal banner. Unlike goals, checking for a new penalty on every poll
+     * tick means an extra getMatch fetch (the full ~100KB event log) every
+     * tick instead of only right after a goal — this switch is the escape
+     * hatch for that added load. Manually recording a penalty from the
+     * penalty picker is never affected by this setting. Default: true.
+     */
+    suspend fun isPenaltyNotificationEnabled(): Boolean
+    suspend fun setPenaltyNotificationEnabled(enabled: Boolean)
     /** Hex color string for the banner background. Default: semi-transparent black. */
     suspend fun getGoalBannerBgColor(): String
     suspend fun saveGoalBannerBgColor(color: String)

@@ -615,6 +615,36 @@ fun SettingsScreen(
             HorizontalDivider()
             Spacer(Modifier.height(24.dp))
 
+            // ── Penalty Notification ─────────────────────────────────────
+            Text("Penalty Notification", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Auto-show penalty banner", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = if (uiState.penaltyNotificationEnabled)
+                            "Shown automatically when Torneopal reports a new penalty — uses the same colors and duration as the goal banner above"
+                        else
+                            "Disabled — penalties are only shown when entered manually with the penalty button",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = uiState.penaltyNotificationEnabled,
+                    onCheckedChange = { viewModel.onPenaltyNotificationEnabledChange(it) }
+                )
+            }
+
+            Spacer(Modifier.height(24.dp))
+            HorizontalDivider()
+            Spacer(Modifier.height(24.dp))
+
             // ── Game Clock ────────────────────────────────────────────────
             Text("Game Clock", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))

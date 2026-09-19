@@ -9,6 +9,7 @@ import com.example.salibandystreamingapp.domain.model.CameraSource
 import com.example.salibandystreamingapp.domain.model.EncodedPacket
 import com.example.salibandystreamingapp.domain.model.EncoderConfig
 import com.example.salibandystreamingapp.domain.model.Game
+import com.example.salibandystreamingapp.domain.model.GameId
 import com.example.salibandystreamingapp.domain.model.SavedReplay
 import com.example.salibandystreamingapp.domain.model.SavedTeam
 import com.example.salibandystreamingapp.domain.model.Team
@@ -22,6 +23,7 @@ import com.example.salibandystreamingapp.domain.model.PenaltyEvent
 import com.example.salibandystreamingapp.domain.model.MatchTeamSide
 import com.example.salibandystreamingapp.domain.port.inbound.FetchLastGoalUseCase
 import com.example.salibandystreamingapp.domain.port.inbound.FetchLastPenaltyUseCase
+import com.example.salibandystreamingapp.domain.port.inbound.FetchPeriodLengthUseCase
 import com.example.salibandystreamingapp.domain.port.inbound.StartStreamUseCase
 import com.example.salibandystreamingapp.domain.port.inbound.StopStreamUseCase
 import com.example.salibandystreamingapp.domain.port.inbound.SyncScoreUseCase
@@ -113,6 +115,7 @@ class StreamingViewModel @Inject constructor(
     private val updateScoreManuallyUseCase: UpdateScoreManuallyUseCase,
     private val fetchLastGoalUseCase: FetchLastGoalUseCase,
     private val fetchLastPenaltyUseCase: FetchLastPenaltyUseCase,
+    private val fetchPeriodLengthUseCase: FetchPeriodLengthUseCase,
     private val configurationPort: ConfigurationPort,
     private val youTubeApiPort: YouTubeApiPort,
     private val streamPublisherPort: StreamPublisherPort,
@@ -131,6 +134,13 @@ class StreamingViewModel @Inject constructor(
     /** Cancels the previous auto-dismiss timer whenever a new goal arrives. */
     private var goalDismissJob: Job? = null
     private var penaltyDismissJob: Job? = null
+    /**
+     * Torneopal event_id of the last penalty auto-detection has already
+     * shown a banner for (or, on the very first tick after setGame(),
+     * silently used as a baseline without showing anything — see
+     * checkForNewPenalty). Null means "not yet seeded for this game".
+     */
+    private var lastAutoNotifiedPenaltyEventId: String? = null
 
     /** Cancels itself when the RTMP connection succeeds or explicitly fails. */
     private var connectionTimeoutJob: Job? = null
@@ -323,6 +333,7 @@ class StreamingViewModel @Inject constructor(
             val goalNotificationEnabled = configurationPort.isGoalNotificationEnabled()
             val goalBannerBgColor       = configurationPort.getGoalBannerBgColor()
             val goalBannerTextColor     = configurationPort.getGoalBannerTextColor()
+            val penaltyNotificationEnabled = configurationPort.isPenaltyNotificationEnabled()
             val replayDuration    = configurationPort.getReplayDurationSeconds()
             val maxRoundMinutes   = configurationPort.getMaxRoundTimeMinutes()
             val roundVisible       = configurationPort.isRoundDisplayVisible()
@@ -334,6 +345,15 @@ class StreamingViewModel @Inject constructor(
             // Fresh game — any replays saved by a previous game shouldn't linger
             // in this one's Saved Replays panel.
             replayStoragePort.clearAll()
+            // Fresh game — forget whatever penalty auto-detection last saw
+            // (see checkForNewPenalty). Without this, the first penalty
+            // check against a NEW game would compare against a stale event
+            // id from the PREVIOUS game and could either miss that game's
+            // very first penalty (different id space, so it's "different"
+            // and would actually still notify — the real risk is the
+            // reverse: a leftover id that happens to collide) or, more
+            // likely, just never establish a proper baseline for this game.
+            lastAutoNotifiedPenaltyEventId = null
             _uiState.update {
                 it.copy(
                     game                    = resolvedGame,
@@ -355,6 +375,7 @@ class StreamingViewModel @Inject constructor(
                     goalNotificationEnabled = goalNotificationEnabled,
                     goalBannerBgColor       = goalBannerBgColor,
                     goalBannerTextColor     = goalBannerTextColor,
+                    penaltyNotificationEnabled = penaltyNotificationEnabled,
                     replayDurationSeconds   = replayDuration,
                     maxRoundTimeSeconds     = maxRoundMinutes * 60,
                     roundDisplayVisible     = roundVisible,
@@ -365,7 +386,38 @@ class StreamingViewModel @Inject constructor(
                     goalBannerDurationMs   = bannerDurationMs,
                 )
             }
+            // Once Torneopal updates are active for this game, prefer its
+            // own reported period length over whatever max-round-time was
+            // last configured manually — see applyPeriodLengthFromTorneopal.
+            if (torneopalEnabled) {
+                applyPeriodLengthFromTorneopal(game.id)
+            }
         }
+    }
+
+    /**
+     * Overrides [StreamingUiState.maxRoundTimeSeconds] (and persists it via
+     * [ConfigurationPort.saveMaxRoundTimeMinutes], the same setter the
+     * Settings screen's slider and [setMaxRoundTimeMinutes] use) with the
+     * real period length Torneopal reports for [gameId], when it reports
+     * one. Called once, right after [setGame] loads the configured default —
+     * a competition's actual period length (e.g. 15 minutes for some youth
+     * age groups) can differ from that default, and this makes the running
+     * clock and total-game-time conversion (see [StreamingUiState.maxRoundTimeSeconds]'s
+     * KDoc) match the real match instead of a manually-typed guess.
+     *
+     * Silently does nothing on failure or when Torneopal has no value for
+     * this match (disabled integration, or the field genuinely missing) —
+     * the configured default from [setGame] is left standing either way.
+     * The operator can still override the result afterward from Settings
+     * or the live clock-length control, exactly as before; this only
+     * changes what the value starts at once Torneopal is driving the game.
+     */
+    private suspend fun applyPeriodLengthFromTorneopal(gameId: GameId) {
+        val periodLengthSeconds = fetchPeriodLengthUseCase.execute(gameId).getOrNull() ?: return
+        if (periodLengthSeconds <= 0) return
+        _uiState.update { it.copy(maxRoundTimeSeconds = periodLengthSeconds) }
+        configurationPort.saveMaxRoundTimeMinutes((periodLengthSeconds / 60).coerceAtLeast(1))
     }
 
     // ── Camera preview ────────────────────────────────────────────────────
@@ -595,16 +647,18 @@ class StreamingViewModel @Inject constructor(
 
     /**
      * Fetches the most recent penalty for the current game and shows the
-     * banner, if one is found. Unlike goals there is no score-change signal
-     * to auto-detect a new penalty, so this is meant to be called directly
-     * by the operator (a dedicated button) right after seeing a penalty
-     * called on the ice.
+     * banner, if one is found. This is the Torneopal-enabled path for the
+     * penalty button — see [togglePenaltyTracker] — used as an on-demand
+     * "pull it now" alongside the automatic detection in
+     * [checkForNewPenalty]/[startScoreSync], for when the operator wants the
+     * latest penalty right away rather than waiting for the next poll tick.
      */
     fun fetchLastPenaltyAndShowBanner() {
         val game = _uiState.value.game ?: return
         viewModelScope.launch {
             val penaltyResult = fetchLastPenaltyUseCase.execute(game.id)
             val penalty = penaltyResult.getOrNull()
+            if (penalty != null) lastAutoNotifiedPenaltyEventId = penalty.eventId
             showPenaltyBanner(penalty)
         }
     }
@@ -613,6 +667,85 @@ class StreamingViewModel @Inject constructor(
         penaltyDismissJob?.cancel()
         _uiState.update { it.copy(penaltyBannerVisible = false) }
         overlayRendererPort.updatePenaltyBanner(null)
+    }
+
+    /**
+     * Penalty ("jäähy") button behaviour, mirroring [toggleGoalTracker] —
+     * see that function's KDoc for the full reasoning, repeated here only
+     * where it differs:
+     *
+     * - Torneopal enabled: Torneopal itself is the source of truth for who
+     *   was penalized, so this does an on-demand pull ([fetchLastPenaltyAndShowBanner])
+     *   rather than opening the manual picker. Automatic detection also runs
+     *   independently on every poll tick (see [checkForNewPenalty]), so this
+     *   button mainly covers "I want it right now" rather than being the
+     *   only way to see it.
+     * - Torneopal disabled: opens the manual picker ([StreamingUiState.penaltyTrackerExpanded]),
+     *   a single-step version of the goal picker — one player, no passer,
+     *   since a penalty only ever involves one player.
+     */
+    fun togglePenaltyTracker() {
+        if (_uiState.value.torneopalEnabled) {
+            fetchLastPenaltyAndShowBanner()
+            return
+        }
+        if (_uiState.value.penaltyTrackerExpanded) {
+            cancelPenaltySelection()
+            return
+        }
+        val wasRunning = _uiState.value.clockRunning
+        stopClock()
+        _uiState.update {
+            it.copy(
+                penaltyTrackerExpanded = true,
+                clockWasRunningBeforePenalty = wasRunning,
+            )
+        }
+    }
+
+    /** Close the penalty picker without recording anything, restoring the clock to its pre-open state. */
+    fun cancelPenaltySelection() {
+        val wasRunning = _uiState.value.clockWasRunningBeforePenalty
+        _uiState.update {
+            it.copy(
+                penaltyTrackerExpanded = false,
+                clockWasRunningBeforePenalty = false,
+            )
+        }
+        if (wasRunning) startClock()
+    }
+
+    /**
+     * Records a manually-entered penalty — a single step, unlike goal entry's
+     * two-step scorer+passer flow, since a penalty only ever involves one
+     * player. [player] is null for the "?" unknown-player slot (operator
+     * knows which team but not which player); the banner then shows a
+     * generic message with no player line, mirroring [selectUnknownGoalScorer].
+     */
+    fun selectPenaltyPlayer(player: Player?, isHome: Boolean) {
+        val state = _uiState.value
+        val score = state.currentScore
+
+        val penaltyEvent = if (player != null) PenaltyEvent(
+            player          = player,
+            reasonCode      = "",
+            reasonText      = "",
+            penalizedTeam   = if (isHome) MatchTeamSide.HOME else MatchTeamSide.AWAY,
+            period          = score?.period ?: Period.NotStarted,
+            gameTimeSeconds = score?.gameTimeSeconds ?: 0,
+        ) else null
+
+        _uiState.update {
+            it.copy(
+                penaltyTrackerExpanded = false,
+                clockWasRunningBeforePenalty = false,
+            )
+        }
+        showPenaltyBanner(penaltyEvent)
+        // Clock stays stopped — operator presses play when play resumes
+        // (mirrors submitGoalInternal; a manually-entered penalty has no
+        // Torneopal event_id, so it never affects the auto-detection
+        // baseline in lastAutoNotifiedPenaltyEventId).
     }
 
     // ── Stream lifecycle ──────────────────────────────────────────────────
@@ -862,9 +995,21 @@ class StreamingViewModel @Inject constructor(
 
     // ── Game clock ────────────────────────────────────────────────────────
 
-    /** Start the clock if stopped, stop it if running. */
+    /**
+     * Start the clock if stopped, stop it if running. Always available to
+     * the operator now, even while Torneopal is driving the clock
+     * automatically (see StreamingScreen's clockManuallyControllable) — the
+     * operator's own pause is remembered via clockOperatorPaused so the
+     * next automatic poll tick doesn't immediately start it back up
+     * underneath them (see startScoreSync's auto-start check).
+     */
     fun toggleClock() {
-        if (_uiState.value.clockRunning) stopClock() else startClock()
+        if (_uiState.value.clockRunning) {
+            _uiState.update { it.copy(clockOperatorPaused = true) }
+            stopClock()
+        } else {
+            startClock()
+        }
     }
 
     private fun startClock() {
@@ -886,7 +1031,11 @@ class StreamingViewModel @Inject constructor(
         // — so this is the one place clockPausedForGoal clears, regardless
         // of which of those triggered it.
         goalPauseBaselineSeconds = null
-        _uiState.update { it.copy(clockRunning = true, clockPausedForGoal = false) }
+        // Starting the clock — by ANY path (operator's own play press, a
+        // goal-pause resume, an automatic Torneopal-driven start) — is what
+        // resolves an earlier operator pause too, same reasoning as
+        // clockPausedForGoal clearing here regardless of what triggered it.
+        _uiState.update { it.copy(clockRunning = true, clockPausedForGoal = false, clockOperatorPaused = false) }
         clockJob = viewModelScope.launch {
             while (true) {
                 delay(1_000L)
@@ -1007,7 +1156,8 @@ class StreamingViewModel @Inject constructor(
                     // freshly-started period (see startScoreSync's comment).
                     if (fresh.period is Period.InProgress &&
                         fresh.gameTimeSeconds > 0 &&
-                        !_uiState.value.clockRunning
+                        !_uiState.value.clockRunning &&
+                        !_uiState.value.clockOperatorPaused
                     ) {
                         startClock()
                     }
@@ -2038,7 +2188,11 @@ class StreamingViewModel @Inject constructor(
                 if (mergedScore.period is Period.InProgress &&
                     mergedScore.gameTimeSeconds > 0 &&
                     !_uiState.value.clockRunning &&
-                    !_uiState.value.clockPausedForGoal
+                    !_uiState.value.clockPausedForGoal &&
+                    // Respect an explicit operator pause pressed while
+                    // automatic mode is active — see toggleClock/startClock
+                    // and StreamingUiState.clockOperatorPaused's KDoc.
+                    !_uiState.value.clockOperatorPaused
                 ) {
                     startClock()
                 }
@@ -2053,6 +2207,19 @@ class StreamingViewModel @Inject constructor(
 
                 if (goalScored && _uiState.value.goalNotificationEnabled) {
                     fetchGoalAndShowBanner(game)
+                }
+
+                // Auto-detect a new penalty the same way a new goal is
+                // detected above — but since a penalty never changes the
+                // score, there is no cheap delta to check on this
+                // lightweight getLiveScore poll; checkForNewPenalty instead
+                // fetches the full getMatch event log (the same one already
+                // fetched for goal scorer/assist lookups) on every tick, so
+                // this is deliberately heavier than goal detection. Gated by
+                // ConfigurationPort.isPenaltyNotificationEnabled precisely
+                // because of that extra cost — see its KDoc.
+                if (_uiState.value.penaltyNotificationEnabled) {
+                    checkForNewPenalty(game)
                 }
             }
             .catch { }
@@ -2140,6 +2307,34 @@ class StreamingViewModel @Inject constructor(
             val goalResult = fetchLastGoalUseCase.execute(game.id)
             val goal = goalResult.getOrNull()
             showGoalBanner(goal)
+        }
+    }
+
+    /**
+     * Called on every [startScoreSync] poll tick (when
+     * [StreamingUiState.penaltyNotificationEnabled] is on) to notice a new
+     * penalty automatically, the same way a goal is noticed via a score
+     * delta above. There's no lightweight equivalent for penalties, so this
+     * fetches the same full `getMatch` event log [fetchGoalAndShowBanner]
+     * fetches after a goal — except here it runs on every tick rather than
+     * only when triggered.
+     *
+     * The first call after [setGame] (i.e. [lastAutoNotifiedPenaltyEventId]
+     * is still null) only seeds the baseline silently — it does NOT show a
+     * banner — so a penalty that happened before this stream/poll started
+     * doesn't suddenly "appear" the moment auto-detection kicks in. This
+     * mirrors goal detection's own baseline: it only reacts to a score
+     * INCREASE from whatever was already loaded, never to a pre-existing
+     * count.
+     */
+    private fun checkForNewPenalty(game: Game) {
+        viewModelScope.launch {
+            val penalty = fetchLastPenaltyUseCase.execute(game.id).getOrNull() ?: return@launch
+            if (penalty.eventId.isBlank()) return@launch
+            val previousId = lastAutoNotifiedPenaltyEventId
+            lastAutoNotifiedPenaltyEventId = penalty.eventId
+            if (previousId == null || previousId == penalty.eventId) return@launch
+            showPenaltyBanner(penalty)
         }
     }
 

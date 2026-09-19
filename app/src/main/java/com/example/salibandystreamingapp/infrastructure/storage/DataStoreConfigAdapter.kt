@@ -37,6 +37,7 @@ class DataStoreConfigAdapter @Inject constructor(
         val SCOREBOARD_TEXT_COLOR   = stringPreferencesKey("scoreboard_text_color")
         // Goal notification banner
         val GOAL_NOTIFICATION_ENABLED  = booleanPreferencesKey("goal_notification_enabled")
+        val PENALTY_NOTIFICATION_ENABLED = booleanPreferencesKey("penalty_notification_enabled")
         val GOAL_BANNER_BG_COLOR       = stringPreferencesKey("goal_banner_bg_color")
         val GOAL_BANNER_TEXT_COLOR     = stringPreferencesKey("goal_banner_text_color")
         val GOAL_BANNER_DURATION_SECS  = intPreferencesKey("goal_banner_duration_seconds")
@@ -175,6 +176,13 @@ class DataStoreConfigAdapter @Inject constructor(
 
     override suspend fun setGoalNotificationEnabled(enabled: Boolean) {
         dataStore.edit { prefs -> prefs[Keys.GOAL_NOTIFICATION_ENABLED] = enabled }
+    }
+
+    override suspend fun isPenaltyNotificationEnabled(): Boolean =
+        dataStore.data.first()[Keys.PENALTY_NOTIFICATION_ENABLED] ?: true
+
+    override suspend fun setPenaltyNotificationEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[Keys.PENALTY_NOTIFICATION_ENABLED] = enabled }
     }
 
     override suspend fun getGoalBannerBgColor(): String =

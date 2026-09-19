@@ -89,21 +89,27 @@ object TorneopalMapper {
      * so live polling re-fetches `getMatches` and picks the match out by id.
      *
      * The "Fixture" (not started) and "Played" (finished, using `fs_A`/`fs_B`)
-     * branches are confirmed against real data. The in-progress branch
-     * (`live_A`/`live_B`/`live_period`) is a best-effort guess at the real
-     * field meanings — no match was actually in progress while this was
-     * tested against production, so verify it against a real live game
-     * before trusting the in-game score/period display.
+     * branches are confirmed against real data.
      *
-     * [dto.liveTime] is the TOTAL elapsed time since kickoff, cumulative
-     * across the whole match — not reset at the start of each erä. With
-     * 20-minute eräs, Torneopal reports "20:00"–"40:00" while erä 2 is being
-     * played, not "0:00"–"20:00". The app wants to always show 0..[maxRoundSeconds]
-     * within the current erä, so [maxRoundSeconds] is passed in (the
-     * currently configured max round time, live-editable during streaming)
-     * and subtracted out for every completed prior erä.
+     * CORRECTED (confirmed against a real live match, periods 2 and 3,
+     * September 2026 — reported as "game clock always shows 0 from erä 2
+     * onward"): [dto.liveTime] is NOT cumulative since kickoff. It's already
+     * elapsed time WITHIN THE CURRENT PERIOD, resetting to "00:00" at the
+     * start of every erä — exactly as [MatchDto.liveTime]'s own field KDoc
+     * always said, and as the app's local per-erä clock model already
+     * assumes everywhere else (see [StreamingUiState.maxRoundTimeSeconds]'s
+     * KDoc). The previous version of this function assumed the opposite —
+     * that Torneopal reported "20:00"–"40:00" while erä 2 played, not
+     * "0:00"–"20:00" — and subtracted `(periodNumber - 1) * maxRoundSeconds`
+     * to compensate. That assumption was never actually verified against a
+     * live match (see the removed KDoc note that used to sit here); against
+     * a real one it double-subtracted a whole erä's worth of time from an
+     * already-per-erä value, sending every period after the first negative
+     * and clamping the displayed clock to 0 for virtually the whole period.
+     * [dto.liveTime] is now taken as-is, with no offset — no max-round-time
+     * value is needed for this conversion at all any more.
      */
-    fun mapMatchToScore(dto: MatchDto, maxRoundSeconds: Int): Score {
+    fun mapMatchToScore(dto: MatchDto): Score {
         val (homeGoals, awayGoals, period) = when (dto.status) {
             "Fixture" -> Triple(0, 0, Period.NotStarted)
             "Played", "Walkover" -> Triple(
@@ -120,13 +126,7 @@ object TorneopalMapper {
                 )
             }
         }
-        val totalSeconds = parseMmSsToSeconds(dto.liveTime)
-        val periodNumber = (period as? Period.InProgress)?.number
-        val gameTimeSeconds = if (periodNumber != null && periodNumber > 1 && maxRoundSeconds > 0) {
-            (totalSeconds - (periodNumber - 1) * maxRoundSeconds).coerceAtLeast(0)
-        } else {
-            totalSeconds
-        }
+        val gameTimeSeconds = parseMmSsToSeconds(dto.liveTime)
         return Score(
             homeGoals = homeGoals,
             awayGoals = awayGoals,
@@ -205,6 +205,7 @@ object TorneopalMapper {
         period = event.period?.toIntOrNull()?.takeIf { it > 0 }
             ?.let { Period.InProgress(it) } ?: Period.NotStarted,
         gameTimeSeconds = parseMmSsToSeconds(event.time),
+        eventId = event.eventId.orEmpty(),
     )
 
     /**
@@ -256,6 +257,26 @@ object TorneopalMapper {
         val isInactive = dto.inactive == "1"
         return !wasRemoved && !isInactive
     }
+
+    /**
+     * Resolves a single "period max length" in seconds out of the
+     * `period_lengths_sec` array on a `getMatch` response (see
+     * [com.example.salibandystreamingapp.infrastructure.torneopal.dto.MatchDetailDto.periodLengthsSec]).
+     *
+     * Index 0 is a `0` placeholder, not a real period — the first genuine
+     * length is whichever entry after it is actually positive. The app
+     * models period length as a single value applied uniformly to every
+     * period (see [com.example.salibandystreamingapp.presentation.streaming.StreamingUiState.maxRoundTimeSeconds]),
+     * so this takes that first positive entry rather than returning the
+     * whole list — if a later period ever turns out to have a different
+     * length (e.g. overtime), this would need to become period-aware.
+     *
+     * Returns `null` when the array is empty or contains no positive value,
+     * so the caller can fall back to whatever max round time is already
+     * configured instead of overwriting it with a bogus 0.
+     */
+    fun resolvePeriodLengthSeconds(periodLengthsSec: List<Int>): Int? =
+        periodLengthsSec.firstOrNull { it > 0 }
 
     private fun mapPeriod(periodNumber: Int, status: String?): Period = when {
         status == "finished" -> Period.Finished

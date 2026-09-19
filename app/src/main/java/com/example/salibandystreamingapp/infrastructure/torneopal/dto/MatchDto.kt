@@ -39,17 +39,22 @@ data class MatchDto(
     @SerialName("fs_A") val finalScoreA: String? = null,
     @SerialName("fs_B") val finalScoreB: String? = null,
     /**
-     * Running score while the match is in progress — empty string before/after
-     * play. NOTE: not yet verified against an actual live match (none was in
-     * progress while this integration was tested against production), so
-     * treat the live-in-progress mapping in [TorneopalMapper.mapMatchToScore]
-     * as a best effort until confirmed during a real live game.
+     * Running score while the match is in progress. Confirmed against a
+     * real live match, September 2026, including into periods 2 and 3 —
+     * see [TorneopalMapper.mapMatchToScore]'s KDoc for the erä-time bug
+     * that live testing caught and fixed.
      */
     @SerialName("live_A") val liveA: String? = null,
     @SerialName("live_B") val liveB: String? = null,
     /** Current period number while live; "-1" before the match starts. */
     @SerialName("live_period") val livePeriod: String? = null,
-    /** Elapsed time within the current period, "mm:ss". */
+    /**
+     * Elapsed time within the CURRENT period, "mm:ss" — resets to "00:00"
+     * at the start of every erä, confirmed against a real live match
+     * (periods 2 and 3 specifically — see [TorneopalMapper.mapMatchToScore]'s
+     * KDoc). NOT cumulative since kickoff, despite an earlier, unconfirmed
+     * assumption in this codebase to the contrary.
+     */
     @SerialName("live_time") val liveTime: String? = null,
 )
 

@@ -111,6 +111,8 @@ data class StreamingUiState(
      */
     val penaltyTeamShortName: String? = null,
     val penaltyBannerVisible: Boolean = false,
+    /** See ConfigurationPort.isPenaltyNotificationEnabled — gates only the automatic banner, never the manual penalty picker. */
+    val penaltyNotificationEnabled: Boolean = true,
     // ── Game clock ────────────────────────────────────────────────────────
     val clockRunning: Boolean = false,
     val maxRoundTimeSeconds: Int = 1200,
@@ -134,6 +136,18 @@ data class StreamingUiState(
      * Torneopal-reported clock itself is wrong/laggy but the score is fine.
      */
     val manualClockOverrideEnabled: Boolean = false,
+    /**
+     * Set when the operator explicitly presses pause while Torneopal is
+     * otherwise driving the clock automatically (see StreamingScreen's
+     * clockManuallyControllable, now always true, and StreamingViewModel's
+     * toggleClock/startClock). Without this, the very next startScoreSync
+     * poll tick would see period == InProgress and gameTimeSeconds > 0 and
+     * immediately start the clock right back up, fighting the operator's
+     * own pause. Cleared the moment the clock actually starts again, by
+     * whatever means (operator's own play press, a goal-pause resume,
+     * etc.) — see startClock().
+     */
+    val clockOperatorPaused: Boolean = false,
     // ── Instant Replay ────────────────────────────────────────────────────
     val isReplaying: Boolean = false,
     val replayProgress: Float = 0f,
@@ -158,6 +172,10 @@ data class StreamingUiState(
     /** Whether the game clock was running at the moment the goal tracker was opened.
      *  Used to restore the clock state when the flow is cancelled or completed. */
     val clockWasRunningBeforeGoal: Boolean = false,
+    /** Whether the manual penalty picker chip is expanded on screen — mirrors [goalTrackerExpanded]. */
+    val penaltyTrackerExpanded: Boolean = false,
+    /** Whether the game clock was running when the penalty picker was opened — mirrors [clockWasRunningBeforeGoal]. */
+    val clockWasRunningBeforePenalty: Boolean = false,
     /**
      * Committed but not-yet-applied score increment from the last goal entry.
      * true = home team scored, false = away team scored, null = nothing pending.

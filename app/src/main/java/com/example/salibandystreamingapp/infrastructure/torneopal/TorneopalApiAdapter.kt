@@ -92,11 +92,11 @@ class TorneopalApiAdapter @Inject constructor(
             val match = apiService.getMatches(teamId)?.matches.orEmpty()
                 .find { it.matchId == gameId.value }
                 ?: return Result.failure(IllegalStateException("No score data for game ${gameId.value}"))
-            // liveTime from Torneopal is cumulative game time, not per-erä —
-            // pass the currently configured max round time so the mapper can
-            // convert it into 0..maxRoundSeconds within the current erä.
-            val maxRoundSeconds = configurationPort.getMaxRoundTimeMinutes() * 60
-            TorneopalMapper.mapMatchToScore(match, maxRoundSeconds)
+            // liveTime from Torneopal is already elapsed time WITHIN the
+            // current period (confirmed against a real live match — see
+            // mapMatchToScore's KDoc), so no max-round-time conversion is
+            // needed here any more.
+            TorneopalMapper.mapMatchToScore(match)
         }
     }
 
@@ -136,6 +136,17 @@ class TorneopalApiAdapter @Inject constructor(
             val events = apiService.getMatch(gameId.value)?.match?.events.orEmpty()
             val lastPenalty = events.lastOrNull { TorneopalMapper.isPenaltyEvent(it) } ?: return@runCatching null
             TorneopalMapper.mapPenaltyEvent(lastPenalty)
+        }
+    }
+
+    override suspend fun getPeriodLengthSeconds(gameId: GameId): Result<Int?> {
+        if (!configurationPort.isTorneopalEnabled()) return Result.success(null)
+        return runCatching {
+            // Same getMatch call getLastGoal/getLastPenalty already use —
+            // no separate lightweight endpoint exposes period_lengths_sec,
+            // it's only on the full match detail response.
+            val match = apiService.getMatch(gameId.value)?.match ?: return@runCatching null
+            TorneopalMapper.resolvePeriodLengthSeconds(match.periodLengthsSec)
         }
     }
 

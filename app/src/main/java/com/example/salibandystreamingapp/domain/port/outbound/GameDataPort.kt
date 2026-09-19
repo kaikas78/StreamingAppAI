@@ -38,4 +38,14 @@ interface GameDataPort {
      * alternative to manually typing the "number,name" CSV roster.
      */
     suspend fun getTeamRoster(teamId: TeamId): Result<List<Player>>
+    /**
+     * Returns the real period length (seconds) for [gameId] straight from
+     * Torneopal's own match data (`period_lengths_sec`), or `null` when
+     * Torneopal is disabled or the match doesn't report one. Lets the app's
+     * configured max-round-time follow the actual competition's period
+     * length (e.g. 15 minutes for some youth age groups vs. this app's
+     * 20-minute default) instead of relying on the operator to know and
+     * type it in manually.
+     */
+    suspend fun getPeriodLengthSeconds(gameId: GameId): Result<Int?>
 }
