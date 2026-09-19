@@ -61,6 +61,7 @@ import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SyncDisabled
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.TimerOff
+import androidx.compose.material.icons.filled.Warning
 import com.example.salibandystreamingapp.domain.model.Period
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -121,6 +122,7 @@ import com.example.salibandystreamingapp.domain.model.CameraOption
 import com.example.salibandystreamingapp.domain.model.CameraSource
 import com.example.salibandystreamingapp.domain.model.Game
 import com.example.salibandystreamingapp.domain.model.GoalEvent
+import com.example.salibandystreamingapp.domain.model.PenaltyEvent
 import com.example.salibandystreamingapp.domain.model.Player
 import com.example.salibandystreamingapp.domain.model.Score
 import com.example.salibandystreamingapp.domain.model.SavedReplay
@@ -565,6 +567,25 @@ fun StreamingScreen(
             )
         }
 
+        // ── Layer 4a2: manual penalty ("jäähy") trigger button ──────────────
+        // Phone-screen only — a simple one-shot fetch, unlike the multi-step
+        // GoalTrackerChip: penalties have no score-change signal to detect
+        // automatically, so the operator presses this right after seeing a
+        // penalty called on the ice and the app fetches the latest one from
+        // Torneopal. Only useful when Torneopal is actually the data source.
+        if (uiState.torneopalEnabled) {
+            IconButton(
+                onClick = viewModel::fetchLastPenaltyAndShowBanner,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 60.dp, end = 12.dp)
+                    .size(40.dp)
+                    .background(Color.Black.copy(alpha = 0.45f), CircleShape)
+            ) {
+                Icon(Icons.Default.Warning, contentDescription = "Merkitse jäähy", tint = Color.White)
+            }
+        }
+
         // ── Layer 4b: manual goal tracker chip ──────────────────────────────
         // Phone-screen only — shows a collapsible player-picker for recording
         // goals manually. Not rendered into the YouTube stream.
@@ -625,6 +646,22 @@ fun StreamingScreen(
                     .fillMaxWidth()
                     // Sit just above the bottom controls bar (roughly 130 dp)
                     .padding(bottom = 130.dp, start = 16.dp, end = 16.dp),
+            )
+        }
+
+        // ── Layer 5b: penalty ("jäähy") notification banner (phone screen only) ──
+        if (uiState.penaltyBannerVisible) {
+            PenaltyBanner(
+                penaltyEvent = uiState.lastPenaltyEvent,
+                penalizedTeamShortName = uiState.penaltyTeamShortName,
+                bgColor    = parseHexColor(uiState.goalBannerBgColor) ?: Color(0xCC000000),
+                textColor  = parseHexColor(uiState.goalBannerTextColor) ?: Color.White,
+                onDismiss  = viewModel::dismissPenaltyBanner,
+                modifier   = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    // Stack above the goal banner's slot so both can show at once.
+                    .padding(bottom = 200.dp, start = 16.dp, end = 16.dp),
             )
         }
 
@@ -1493,6 +1530,63 @@ private fun GoalBanner(
                 val assistText = if (assist != null) "  (#${assist.number} ${assist.name})" else ""
                 Text(
                     text = "#${scorer.number}  ${scorer.name}$assistText",
+                    color = textColor,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        // Dismiss button (top-right corner)
+        IconButton(
+            onClick = onDismiss,
+            modifier = Modifier.size(32.dp).align(Alignment.TopEnd)
+        ) {
+            Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = textColor)
+        }
+    }
+}
+
+// Penalty ("jäähy") notification banner. Same layout convention as GoalBanner:
+//   Jäähy O2JKL (2min (MRK), Mailarike)
+//   #6  Hokkanen Oliver
+//
+// When Torneopal is disabled (manual score mode) this banner is never shown
+// at all (see the trigger button's torneopalEnabled gate) since there's no
+// event data to fetch, unlike GoalBanner which still supports a player-less
+// manual mode.
+
+@Composable
+private fun PenaltyBanner(
+    penaltyEvent: PenaltyEvent?,
+    /** Penalized side's short team name (e.g. "O2JKL") — see StreamingUiState.penaltyTeamShortName. */
+    penalizedTeamShortName: String?,
+    bgColor: Color,
+    textColor: Color,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .background(bgColor, RoundedCornerShape(10.dp))
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(end = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            val header = "Jäähy" + (penalizedTeamShortName?.takeIf { it.isNotBlank() }?.let { " $it" } ?: "")
+            val reason = penaltyEvent?.let {
+                listOf(it.reasonCode, it.reasonText).filter { r -> r.isNotBlank() }.joinToString(", ")
+            }.orEmpty()
+            Text(
+                text = if (reason.isBlank()) header else "$header ($reason)",
+                color = textColor,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.ExtraBold,
+            )
+            if (penaltyEvent != null && penaltyEvent.player.name.isNotBlank()) {
+                Text(
+                    text = "#${penaltyEvent.player.number}  ${penaltyEvent.player.name}",
                     color = textColor,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,

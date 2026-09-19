@@ -22,6 +22,7 @@ class DataStoreConfigAdapter @Inject constructor(
         val TORNEOPAL_API_KEY       = stringPreferencesKey("torneopal_api_key")
         val TORNEOPAL_ENABLED       = booleanPreferencesKey("torneopal_enabled")
         val TORNEOPAL_TEAM_ID       = stringPreferencesKey("torneopal_team_id")
+        val EVENT_POLL_INTERVAL_SECS = intPreferencesKey("event_poll_interval_seconds")
         val SCOREBOARD_ENABLED      = booleanPreferencesKey("scoreboard_enabled")
         val SCOREBOARD_POSITION     = stringPreferencesKey("scoreboard_position")
         val ADS_ENABLED             = booleanPreferencesKey("ads_enabled")
@@ -107,6 +108,13 @@ class DataStoreConfigAdapter @Inject constructor(
 
     override suspend fun saveTorneopalTeamId(teamId: String) {
         dataStore.edit { prefs -> prefs[Keys.TORNEOPAL_TEAM_ID] = teamId }
+    }
+
+    override suspend fun getEventPollIntervalSeconds(): Int =
+        dataStore.data.first()[Keys.EVENT_POLL_INTERVAL_SECS] ?: 30
+
+    override suspend fun setEventPollIntervalSeconds(seconds: Int) {
+        dataStore.edit { prefs -> prefs[Keys.EVENT_POLL_INTERVAL_SECS] = seconds.coerceIn(10, 120) }
     }
 
     // ── Scoreboard appearance ─────────────────────────────────────────────

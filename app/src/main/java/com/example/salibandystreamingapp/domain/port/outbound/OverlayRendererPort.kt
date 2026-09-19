@@ -3,6 +3,7 @@ package com.example.salibandystreamingapp.domain.port.outbound
 import android.view.Surface
 import com.example.salibandystreamingapp.domain.model.Advertisement
 import com.example.salibandystreamingapp.domain.model.GoalEvent
+import com.example.salibandystreamingapp.domain.model.PenaltyEvent
 import com.example.salibandystreamingapp.domain.model.ScoreboardState
 
 interface OverlayRendererPort {
@@ -40,6 +41,18 @@ interface OverlayRendererPort {
      * "MAALI!" header when present.
      */
     fun updateGoalBanner(event: GoalEvent?, scoringTeamShortName: String? = null)
+
+    /**
+     * Show or hide the penalty ("jäähy") banner at the bottom of the stream,
+     * stacked above the goal banner. Pass [event] to display the penalized
+     * player and reason; pass null to hide the banner.
+     * [penalizedTeamShortName] is the penalized side's short team name (e.g.
+     * "O2JKL"), resolved by the caller from [event]'s
+     * [com.example.salibandystreamingapp.domain.model.PenaltyEvent.penalizedTeam]
+     * against the current game's actual team names — shown next to the
+     * "Jäähy" header when present.
+     */
+    fun updatePenaltyBanner(event: PenaltyEvent?, penalizedTeamShortName: String? = null)
 
     /**
      * Show or hide the "REPLAY" badge in the upper-left corner of the stream.

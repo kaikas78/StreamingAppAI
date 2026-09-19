@@ -9,8 +9,13 @@ data class Player(
     val name: String,
 )
 
-/** Which side scored — matches Torneopal's own "A" (home) / "B" (away) event field. */
-enum class GoalScoringTeam { HOME, AWAY }
+/**
+ * Which side an event belongs to — matches Torneopal's own "A" (home) /
+ * "B" (away) event field. Shared by [GoalEvent] and
+ * [com.example.salibandystreamingapp.domain.model.PenaltyEvent]; not
+ * goal-specific despite [GoalEvent] being the first place it was needed.
+ */
+enum class MatchTeamSide { HOME, AWAY }
 
 /**
  * A single goal event returned by the Torneopal goals endpoint.
@@ -33,5 +38,5 @@ data class GoalEvent(
     val awayGoals: Int,
     val period: Period,
     val gameTimeSeconds: Int,
-    val scoringTeam: GoalScoringTeam? = null,
+    val scoringTeam: MatchTeamSide? = null,
 )

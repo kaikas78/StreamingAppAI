@@ -39,14 +39,28 @@ class OverlaySettingsViewModel @Inject constructor(
             _uiState.update { it.copy(isLoading = true) }
             val config = configurationPort.getDefaultOverlayConfig()
             val autoReplayOnGoal = configurationPort.isAutoReplayOnGoalEnabled()
+            val eventPollIntervalSeconds = configurationPort.getEventPollIntervalSeconds()
             manageAdvertisementsUseCase.getAll()
                 .onSuccess { ads ->
                     _uiState.update {
-                        it.copy(config = config, advertisements = ads, autoReplayOnGoalEnabled = autoReplayOnGoal, isLoading = false)
+                        it.copy(
+                            config = config,
+                            advertisements = ads,
+                            autoReplayOnGoalEnabled = autoReplayOnGoal,
+                            eventPollIntervalSeconds = eventPollIntervalSeconds,
+                            isLoading = false,
+                        )
                     }
                 }
                 .onFailure {
-                    _uiState.update { it.copy(config = config, autoReplayOnGoalEnabled = autoReplayOnGoal, isLoading = false) }
+                    _uiState.update {
+                        it.copy(
+                            config = config,
+                            autoReplayOnGoalEnabled = autoReplayOnGoal,
+                            eventPollIntervalSeconds = eventPollIntervalSeconds,
+                            isLoading = false,
+                        )
+                    }
                 }
         }
     }
@@ -67,6 +81,28 @@ class OverlaySettingsViewModel @Inject constructor(
         viewModelScope.launch {
             configurationPort.setAutoReplayOnGoalEnabled(enabled)
             _uiState.update { it.copy(autoReplayOnGoalEnabled = enabled) }
+        }
+    }
+
+    /**
+     * How often (seconds) [StreamingViewModel.startScoreSync] polls
+     * Torneopal for score/clock updates and automatic goal detection.
+     * Persisted immediately so it can be changed mid-game — that poll loop
+     * re-reads this fresh on every tick rather than caching it (same
+     * pattern as [setAdRotationIntervalSeconds]), so a change here takes
+     * effect on the live stream within one poll cycle, no stream
+     * restart needed.
+     *
+     * Does not affect penalty ("jäähy") detection — penalties are never
+     * polled automatically, only fetched on-demand from the penalty button,
+     * since there's no lightweight score-like signal Torneopal exposes for
+     * "a new penalty happened" the way a goal shows up as a score change.
+     */
+    fun setEventPollIntervalSeconds(seconds: Int) {
+        val clamped = seconds.coerceIn(10, 120)
+        viewModelScope.launch {
+            configurationPort.setEventPollIntervalSeconds(clamped)
+            _uiState.update { it.copy(eventPollIntervalSeconds = clamped) }
         }
     }
 

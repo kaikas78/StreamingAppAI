@@ -29,6 +29,18 @@ class SyncScoreUseCaseImpl @Inject constructor(
         }
     }
 
+    override fun executeWithDynamicInterval(
+        gameId: GameId,
+        intervalSecondsProvider: suspend () -> Int
+    ): Flow<Score> = flow {
+        while (currentCoroutineContext().isActive) {
+            gameDataPort.getLiveScore(gameId)
+                .onSuccess { emit(it) }
+                .onFailure { e -> Log.w("ClockSync", "getLiveScore failed: ${e.message}", e) }
+            delay(intervalSecondsProvider() * 1000L)
+        }
+    }
+
     override suspend fun fetchOnce(gameId: GameId): Result<Score> =
         gameDataPort.getLiveScore(gameId)
 }

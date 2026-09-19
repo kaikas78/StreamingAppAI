@@ -145,6 +145,44 @@ fun OverlaySettingsScreen(
                 Spacer(Modifier.height(16.dp))
             }
 
+            // ── Live data (Torneopal) polling ───────────────────────────────
+            item {
+                Text("Live data", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "How often the app checks Torneopal for score updates and new " +
+                        "goals while streaming. Lower values notice a goal sooner but " +
+                        "call the API more often; higher values are gentler on the API " +
+                        "but goals/clock corrections show up a bit later. Penalties " +
+                        "("jäähy") aren't affected — they're always fetched on demand " +
+                        "with the dedicated penalty button, never polled automatically.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                // Keyed on the loaded value for the same reason as the ad-rotation
+                // interval field below — without it this would freeze at the
+                // in-memory default (30s) until an unrelated recomposition,
+                // making a previously-saved value look reverted.
+                var pollIntervalText by remember(uiState.eventPollIntervalSeconds) {
+                    mutableStateOf(uiState.eventPollIntervalSeconds.toString())
+                }
+                OutlinedTextField(
+                    value = pollIntervalText,
+                    onValueChange = { text ->
+                        pollIntervalText = text
+                        text.toIntOrNull()?.let { viewModel.setEventPollIntervalSeconds(it) }
+                    },
+                    label = { Text("Poll interval (seconds, 10-120)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(0.6f)
+                )
+                Spacer(Modifier.height(16.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(16.dp))
+            }
+
             // ── Advertisement toggle ──────────────────────────────────────
             item {
                 Text("Advertisements", style = MaterialTheme.typography.titleMedium)

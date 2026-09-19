@@ -5,6 +5,7 @@ import com.example.salibandystreamingapp.domain.model.CameraOption
 import com.example.salibandystreamingapp.domain.model.CameraSource
 import com.example.salibandystreamingapp.domain.model.Game
 import com.example.salibandystreamingapp.domain.model.GoalEvent
+import com.example.salibandystreamingapp.domain.model.PenaltyEvent
 import com.example.salibandystreamingapp.domain.model.Player
 import com.example.salibandystreamingapp.domain.model.SavedReplay
 import com.example.salibandystreamingapp.domain.model.SavedTeam
@@ -94,6 +95,22 @@ data class StreamingUiState(
     val goalBannerTextColor: String = "#FFFFFFFF",
     /** How long (ms) the banner stays visible before auto-dismissing. */
     val goalBannerDurationMs: Long = 15_000L,
+    // ── Penalty ("jäähy") notification banner ───────────────────────────────
+    /**
+     * Fetched on-demand (operator presses a button after seeing a penalty on
+     * the ice) rather than auto-detected like goals — unlike a score change,
+     * a penalty has no signal the app can poll for cheaply.
+     */
+    val lastPenaltyEvent: PenaltyEvent? = null,
+    /**
+     * [lastPenaltyEvent]'s penalized side resolved against the current
+     * [game]'s actual team short name (e.g. "O2JKL") — same pattern as
+     * [goalScoringTeamShortName]. Null when the penalized side is unknown or
+     * there's no current game. Shown in the penalty banner header alongside
+     * "Jäähy".
+     */
+    val penaltyTeamShortName: String? = null,
+    val penaltyBannerVisible: Boolean = false,
     // ── Game clock ────────────────────────────────────────────────────────
     val clockRunning: Boolean = false,
     val maxRoundTimeSeconds: Int = 1200,

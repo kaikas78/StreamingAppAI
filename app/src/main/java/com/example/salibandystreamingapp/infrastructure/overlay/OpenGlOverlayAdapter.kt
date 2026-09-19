@@ -22,6 +22,7 @@ import android.os.HandlerThread
 import android.view.Surface
 import com.example.salibandystreamingapp.domain.model.Advertisement
 import com.example.salibandystreamingapp.domain.model.GoalEvent
+import com.example.salibandystreamingapp.domain.model.PenaltyEvent
 import com.example.salibandystreamingapp.domain.model.ScoreboardState
 import com.example.salibandystreamingapp.domain.port.outbound.OverlayRendererPort
 import kotlinx.coroutines.CoroutineScope
@@ -80,10 +81,12 @@ class OpenGlOverlayAdapter @Inject constructor(
     private var scoreboardTexId     = 0
     private var adTexId             = 0
     private var goalBannerTexId     = 0
+    private var penaltyBannerTexId  = 0
     private var replayTexId         = 0
     private var scoreboardUploaded  = false
     private var adUploaded          = false
     private var goalBannerUploaded  = false
+    private var penaltyBannerUploaded = false
     private var replayUploaded      = false
 
     // ── GL programs + VBOs ────────────────────────────────────────────────
@@ -93,6 +96,7 @@ class OpenGlOverlayAdapter @Inject constructor(
     private var scoreboardVbo   = 0
     private var adVbo           = 0
     private var goalBannerVbo   = 0
+    private var penaltyBannerVbo = 0
     private var replayVbo       = 0
 
     // ── Cached GL attribute / uniform locations ───────────────────────────
@@ -115,10 +119,12 @@ class OpenGlOverlayAdapter @Inject constructor(
     private var pendingScoreboardBitmap  : Bitmap? = null
     private var pendingAdBitmap          : Bitmap? = null
     private var pendingGoalBannerBitmap  : Bitmap? = null
+    private var pendingPenaltyBannerBitmap : Bitmap? = null
     private var pendingReplayBitmap      : Bitmap? = null
     private var showScoreboard        = false
     private var showAd                = false
     private var showGoalBanner        = false
+    private var showPenaltyBanner     = false
     private var showReplayIndicator   = false
     private var frameWidth            = 0
     private var frameHeight           = 0
@@ -130,6 +136,7 @@ class OpenGlOverlayAdapter @Inject constructor(
     // Renderer helpers
     private val scoreboardRenderer  = ScoreboardRenderer()
     private val goalBannerRenderer  = GoalBannerRenderer()
+    private val penaltyBannerRenderer = PenaltyBannerRenderer()
 
     // ── OverlayRendererPort ───────────────────────────────────────────────
 
@@ -203,6 +210,19 @@ class OpenGlOverlayAdapter @Inject constructor(
             pendingGoalBannerBitmap?.recycle()
             pendingGoalBannerBitmap = bitmap
             showGoalBanner = true
+        }
+    }
+
+    override fun updatePenaltyBanner(event: PenaltyEvent?, penalizedTeamShortName: String?) {
+        if (event == null) {
+            glHandler.post { showPenaltyBanner = false }
+            return
+        }
+        val bitmap = penaltyBannerRenderer.render(event, penalizedTeamShortName)   // cheap Canvas draw, off-GL-thread is fine
+        glHandler.post {
+            pendingPenaltyBannerBitmap?.recycle()
+            pendingPenaltyBannerBitmap = bitmap
+            showPenaltyBanner = true
         }
     }
 
@@ -294,13 +314,13 @@ class OpenGlOverlayAdapter @Inject constructor(
             if (oesProgram    != 0) { GLES20.glDeleteProgram(oesProgram);    oesProgram    = 0 }
             if (overlayProgram != 0) { GLES20.glDeleteProgram(overlayProgram); overlayProgram = 0 }
 
-            val texIds = intArrayOf(cameraOesTexId, scoreboardTexId, adTexId, goalBannerTexId, replayTexId)
+            val texIds = intArrayOf(cameraOesTexId, scoreboardTexId, adTexId, goalBannerTexId, penaltyBannerTexId, replayTexId)
             if (texIds.any { it != 0 }) GLES20.glDeleteTextures(texIds.size, texIds, 0)
-            cameraOesTexId = 0; scoreboardTexId = 0; adTexId = 0; goalBannerTexId = 0; replayTexId = 0
+            cameraOesTexId = 0; scoreboardTexId = 0; adTexId = 0; goalBannerTexId = 0; penaltyBannerTexId = 0; replayTexId = 0
 
-            val vboIds = intArrayOf(fullscreenVbo, scoreboardVbo, adVbo, goalBannerVbo, replayVbo)
+            val vboIds = intArrayOf(fullscreenVbo, scoreboardVbo, adVbo, goalBannerVbo, penaltyBannerVbo, replayVbo)
             if (vboIds.any { it != 0 }) GLES20.glDeleteBuffers(vboIds.size, vboIds, 0)
-            fullscreenVbo = 0; scoreboardVbo = 0; adVbo = 0; goalBannerVbo = 0; replayVbo = 0
+            fullscreenVbo = 0; scoreboardVbo = 0; adVbo = 0; goalBannerVbo = 0; penaltyBannerVbo = 0; replayVbo = 0
 
             if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
                 EGL14.eglMakeCurrent(
@@ -321,16 +341,19 @@ class OpenGlOverlayAdapter @Inject constructor(
             scoreboardUploaded  = false
             adUploaded          = false
             goalBannerUploaded  = false
+            penaltyBannerUploaded = false
             replayUploaded      = false
             showScoreboard      = false
             showAd              = false
             showGoalBanner      = false
+            showPenaltyBanner   = false
             showReplayIndicator = false
             pendingScoreboardBitmap?.recycle(); pendingScoreboardBitmap = null
             // Clear the ad bitmap reference BEFORE releasing the cache so the
             // next renderOneFrame() call never touches a recycled bitmap.
             pendingAdBitmap = null
             pendingGoalBannerBitmap?.recycle(); pendingGoalBannerBitmap = null
+            pendingPenaltyBannerBitmap?.recycle(); pendingPenaltyBannerBitmap = null
             pendingReplayBitmap?.recycle(); pendingReplayBitmap = null
             Matrix.setIdentityM(oesGeoRotMatrix, 0)
             frameWidth  = 0
@@ -401,13 +424,14 @@ class OpenGlOverlayAdapter @Inject constructor(
         surfaceTexture    = st
         cameraInputSurface = Surface(st)
 
-        // 6. 2-D overlay textures (scoreboard + ad + goal banner + replay)
-        val texIds = IntArray(4)
-        GLES20.glGenTextures(4, texIds, 0)
+        // 6. 2-D overlay textures (scoreboard + ad + goal banner + penalty banner + replay)
+        val texIds = IntArray(5)
+        GLES20.glGenTextures(5, texIds, 0)
         scoreboardTexId  = texIds[0]
         adTexId          = texIds[1]
         goalBannerTexId  = texIds[2]
-        replayTexId      = texIds[3]
+        penaltyBannerTexId = texIds[3]
+        replayTexId      = texIds[4]
         for (id in texIds) {
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
@@ -463,6 +487,13 @@ class OpenGlOverlayAdapter @Inject constructor(
         // Goal banner: 720 × 110 px, bottom-centre, 30 px above the bottom edge
         goalBannerVbo = uploadVbo(
             overlayRect(w, h, left = (w - 720) / 2, bottom = 30, quadW = 720, quadH = 110)
+        )
+
+        // Penalty banner: 720 × 110 px, bottom-centre, stacked directly above
+        // the goal banner (goal banner top edge = 30 + 110 = 140, plus a
+        // 10 px gap = 150).
+        penaltyBannerVbo = uploadVbo(
+            overlayRect(w, h, left = (w - 720) / 2, bottom = 150, quadW = 720, quadH = 110)
         )
 
         // Replay badge: 220 × 60 px, upper-left corner with 20 px margin
@@ -522,6 +553,17 @@ class OpenGlOverlayAdapter @Inject constructor(
             pendingGoalBannerBitmap = null
             goalBannerUploaded = true
         }
+        pendingPenaltyBannerBitmap?.let { bmp ->
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, penaltyBannerTexId)
+            if (!penaltyBannerUploaded) {
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            } else {
+                GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bmp)
+            }
+            bmp.recycle()
+            pendingPenaltyBannerBitmap = null
+            penaltyBannerUploaded = true
+        }
         pendingReplayBitmap?.let { bmp ->
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, replayTexId)
             if (!replayUploaded) {
@@ -566,6 +608,11 @@ class OpenGlOverlayAdapter @Inject constructor(
         if (showGoalBanner && goalBannerUploaded) {
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, goalBannerTexId)
             drawVbo(goalBannerVbo, ovPosLoc, ovTcLoc)
+        }
+        // Penalty banner: bottom-centre, stacked above the goal banner
+        if (showPenaltyBanner && penaltyBannerUploaded) {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, penaltyBannerTexId)
+            drawVbo(penaltyBannerVbo, ovPosLoc, ovTcLoc)
         }
         // Replay badge: upper-left corner, only shown during replay
         if (showReplayIndicator && replayUploaded) {

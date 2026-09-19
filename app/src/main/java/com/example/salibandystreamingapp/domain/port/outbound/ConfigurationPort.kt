@@ -20,6 +20,24 @@ interface ConfigurationPort {
      */
     suspend fun getTorneopalTeamId(): String?
     suspend fun saveTorneopalTeamId(teamId: String)
+    /**
+     * How often (seconds) [StreamingViewModel.startScoreSync] polls
+     * Torneopal's `getLiveScore` for score/clock updates and automatic goal
+     * detection (10–120). Default: 30. Re-read fresh on every poll tick
+     * (see that function's KDoc) rather than cached, so a change made here
+     * from Overlay Settings takes effect on the live stream immediately —
+     * no need to stop/restart. Does NOT affect the short, fixed 5 s "just
+     * happened" catch-up poll the ⚽/goal button starts (GOAL_POLL_INTERVAL_SECONDS)
+     * — that one is a bounded burst tied to an explicit operator action, not
+     * a continuous background poll.
+     *
+     * Penalties ("jäähy") are NOT polled at all, regardless of this setting
+     * — there is no lightweight signal to detect a new one automatically
+     * (unlike a goal, which shows up as a score change), so they're only
+     * fetched on-demand when the operator presses the penalty button.
+     */
+    suspend fun getEventPollIntervalSeconds(): Int
+    suspend fun setEventPollIntervalSeconds(seconds: Int)
 
     // ── Scoreboard appearance ─────────────────────────────────────────────
     suspend fun getHomeTeamLogoUrl(): String

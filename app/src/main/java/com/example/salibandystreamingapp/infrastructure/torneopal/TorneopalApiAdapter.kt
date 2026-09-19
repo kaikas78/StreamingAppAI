@@ -3,6 +3,7 @@ package com.example.salibandystreamingapp.infrastructure.torneopal
 import com.example.salibandystreamingapp.domain.model.Game
 import com.example.salibandystreamingapp.domain.model.GameId
 import com.example.salibandystreamingapp.domain.model.GoalEvent
+import com.example.salibandystreamingapp.domain.model.PenaltyEvent
 import com.example.salibandystreamingapp.domain.model.Period
 import com.example.salibandystreamingapp.domain.model.Player
 import com.example.salibandystreamingapp.domain.model.Score
@@ -123,6 +124,18 @@ class TorneopalApiAdapter @Inject constructor(
             val lastGoal = events.lastOrNull { it.code == "maali" } ?: return@runCatching null
             val assist = events.firstOrNull { it.code == "syotto" && it.connectedEventId == lastGoal.eventId }
             TorneopalMapper.mapGoalEvent(lastGoal, assist)
+        }
+    }
+
+    override suspend fun getLastPenalty(gameId: GameId): Result<PenaltyEvent?> {
+        if (!configurationPort.isTorneopalEnabled()) return Result.success(null)
+        return runCatching {
+            // Same event log as getLastGoal — there is no dedicated
+            // penalties endpoint either. See TorneopalMapper.isPenaltyEvent
+            // for the (heuristic, "2min"-confirmed-only) penalty-code match.
+            val events = apiService.getMatch(gameId.value)?.match?.events.orEmpty()
+            val lastPenalty = events.lastOrNull { TorneopalMapper.isPenaltyEvent(it) } ?: return@runCatching null
+            TorneopalMapper.mapPenaltyEvent(lastPenalty)
         }
     }
 

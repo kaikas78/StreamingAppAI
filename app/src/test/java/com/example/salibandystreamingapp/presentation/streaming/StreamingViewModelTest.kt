@@ -10,6 +10,7 @@ import com.example.salibandystreamingapp.domain.model.StreamStatus
 import com.example.salibandystreamingapp.domain.model.Team
 import com.example.salibandystreamingapp.domain.model.TeamId
 import com.example.salibandystreamingapp.domain.port.inbound.FetchLastGoalUseCase
+import com.example.salibandystreamingapp.domain.port.inbound.FetchLastPenaltyUseCase
 import com.example.salibandystreamingapp.domain.port.inbound.StartStreamUseCase
 import com.example.salibandystreamingapp.domain.port.inbound.StopStreamUseCase
 import com.example.salibandystreamingapp.domain.port.inbound.SyncScoreUseCase
@@ -53,6 +54,7 @@ class StreamingViewModelTest {
     private lateinit var syncScoreUseCase: SyncScoreUseCase
     private lateinit var updateScoreManuallyUseCase: UpdateScoreManuallyUseCase
     private lateinit var fetchLastGoalUseCase: FetchLastGoalUseCase
+    private lateinit var fetchLastPenaltyUseCase: FetchLastPenaltyUseCase
     private lateinit var configurationPort: ConfigurationPort
     private lateinit var youTubeApiPort: YouTubeApiPort
     private lateinit var streamPublisherPort: StreamPublisherPort
@@ -88,9 +90,21 @@ class StreamingViewModelTest {
         Dispatchers.setMain(testDispatcher)
         startStreamUseCase         = mockk()
         stopStreamUseCase          = mockk()
-        syncScoreUseCase           = mockk { coEvery { execute(any(), any()) } returns emptyFlow() }
+        syncScoreUseCase           = mockk {
+            coEvery { execute(any(), any()) } returns emptyFlow()
+            // startScoreSync (StreamingViewModel) now polls via
+            // executeWithDynamicInterval (re-reads the poll interval fresh
+            // on every tick from ConfigurationPort) rather than execute() —
+            // stub it the same way (an immediately-completing empty Flow) or
+            // every startStream() call in these tests hits an unstubbed
+            // strict-mock call.
+            every { executeWithDynamicInterval(any(), any()) } returns emptyFlow()
+        }
         updateScoreManuallyUseCase = mockk()
         fetchLastGoalUseCase       = mockk {
+            coEvery { execute(any()) } returns Result.success(null)
+        }
+        fetchLastPenaltyUseCase    = mockk {
             coEvery { execute(any()) } returns Result.success(null)
         }
         // relaxed = true lets unconfigured suspend methods return sensible defaults
@@ -126,7 +140,7 @@ class StreamingViewModelTest {
         }
         viewModel = StreamingViewModel(
             startStreamUseCase, stopStreamUseCase, syncScoreUseCase,
-            updateScoreManuallyUseCase, fetchLastGoalUseCase, configurationPort,
+            updateScoreManuallyUseCase, fetchLastGoalUseCase, fetchLastPenaltyUseCase, configurationPort,
             youTubeApiPort, streamPublisherPort, videoCapturePort, videoEncoderPort,
             audioEncoderPort, overlayRendererPort, assetStoragePort, replayStoragePort,
             savedTeamDao

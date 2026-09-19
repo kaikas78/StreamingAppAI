@@ -38,6 +38,10 @@ data class MatchEventDto(
     @SerialName("connected_event_id") val connectedEventId: String? = null,
     @SerialName("s_A") val scoreA: String? = null,
     @SerialName("s_B") val scoreB: String? = null,
+    /** Finnish-language short code for this event, e.g. "2min (MRK)" on a penalty. */
+    @SerialName("code_fi") val codeFi: String? = null,
+    /** Human-readable reason text, e.g. "Mailarike" on a penalty. */
+    @SerialName("description_text") val descriptionText: String? = null,
 )
 
 @Serializable

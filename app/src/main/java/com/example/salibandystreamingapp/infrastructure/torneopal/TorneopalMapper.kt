@@ -3,7 +3,8 @@ package com.example.salibandystreamingapp.infrastructure.torneopal
 import com.example.salibandystreamingapp.domain.model.Game
 import com.example.salibandystreamingapp.domain.model.GameId
 import com.example.salibandystreamingapp.domain.model.GoalEvent
-import com.example.salibandystreamingapp.domain.model.GoalScoringTeam
+import com.example.salibandystreamingapp.domain.model.PenaltyEvent
+import com.example.salibandystreamingapp.domain.model.MatchTeamSide
 import com.example.salibandystreamingapp.domain.model.Period
 import com.example.salibandystreamingapp.domain.model.Player
 import com.example.salibandystreamingapp.domain.model.Score
@@ -25,7 +26,7 @@ object TorneopalMapper {
     fun mapTeam(dto: TeamDto): Team = Team(
         id = TeamId(dto.id),
         name = dto.name,
-        shortName = dto.shortName ?: dto.name.take(3).uppercase(),
+        shortName = dto.shortName ?: dto.name.take(8).uppercase(),
         logoUri = dto.logoUrl
     )
 
@@ -56,14 +57,14 @@ object TorneopalMapper {
                 id = TeamId(dto.teamAId),
                 name = dto.teamAName,
                 shortName = dto.teamAAbbrevation?.takeIf { it.isNotBlank() }
-                    ?: dto.teamAName.take(3).uppercase(),
+                    ?: dto.teamAName.take(8).uppercase(),
                 logoUri = dto.clubACrest
             ),
             awayTeam = Team(
                 id = TeamId(dto.teamBId),
                 name = dto.teamBName,
                 shortName = dto.teamBAbbrevation?.takeIf { it.isNotBlank() }
-                    ?: dto.teamBName.take(3).uppercase(),
+                    ?: dto.teamBName.take(8).uppercase(),
                 logoUri = dto.clubBCrest
             ),
             scheduledStart = start,
@@ -171,11 +172,53 @@ object TorneopalMapper {
         // caller resolves it against the currently loaded Game's actual
         // team names for display.
         scoringTeam = when (goal.team) {
-            "A" -> GoalScoringTeam.HOME
-            "B" -> GoalScoringTeam.AWAY
+            "A" -> MatchTeamSide.HOME
+            "B" -> MatchTeamSide.AWAY
             else -> null
         },
     )
+
+    /**
+     * Builds a [PenaltyEvent] from a penalty [MatchEventDto] within
+     * `match.events` — there is no dedicated penalties endpoint, so this
+     * reuses the same `getMatch` event log fetched for goal/assist lookups
+     * (see [MatchEventDto]'s KDoc), filtered by [isPenaltyEvent].
+     *
+     * [reasonCode]/[reasonText] are Torneopal's own `code_fi`/`description_text`
+     * values, shown verbatim (e.g. "2min (MRK)" / "Mailarike") rather than
+     * translated or reformatted — the operator reads Finnish penalty codes
+     * directly off the score sheet already, so matching Torneopal's own
+     * wording avoids introducing a second, possibly inconsistent vocabulary.
+     */
+    fun mapPenaltyEvent(event: MatchEventDto): PenaltyEvent = PenaltyEvent(
+        player = Player(
+            number = event.shirtNumber?.toIntOrNull() ?: 0,
+            name = event.playerName.orEmpty(),
+        ),
+        reasonCode = event.codeFi.orEmpty(),
+        reasonText = event.descriptionText.orEmpty(),
+        penalizedTeam = when (event.team) {
+            "A" -> MatchTeamSide.HOME
+            "B" -> MatchTeamSide.AWAY
+            else -> null
+        },
+        period = event.period?.toIntOrNull()?.takeIf { it > 0 }
+            ?.let { Period.InProgress(it) } ?: Period.NotStarted,
+        gameTimeSeconds = parseMmSsToSeconds(event.time),
+    )
+
+    /**
+     * Whether a `match.events` entry represents a penalty ("jäähy").
+     *
+     * Only confirmed against a real 2-minute penalty (`code` == "2min",
+     * live-tested September 2026 against match_id 951503). Torneopal is
+     * assumed to code longer penalties the same way ("5min", "10min",
+     * possibly a game misconduct code) but that is INFERRED from the "2min"
+     * pattern, not directly observed — if a longer penalty doesn't show up
+     * in the app, this heuristic is the first place to check.
+     */
+    fun isPenaltyEvent(event: MatchEventDto): Boolean =
+        event.code?.endsWith("min") == true
 
     /**
      * Maps a single roster entry. `shirt_number` comes back from the real API

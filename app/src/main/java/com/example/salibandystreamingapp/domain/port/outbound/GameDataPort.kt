@@ -3,6 +3,7 @@ package com.example.salibandystreamingapp.domain.port.outbound
 import com.example.salibandystreamingapp.domain.model.Game
 import com.example.salibandystreamingapp.domain.model.GameId
 import com.example.salibandystreamingapp.domain.model.GoalEvent
+import com.example.salibandystreamingapp.domain.model.PenaltyEvent
 import com.example.salibandystreamingapp.domain.model.Player
 import com.example.salibandystreamingapp.domain.model.Score
 import com.example.salibandystreamingapp.domain.model.TeamId
@@ -24,6 +25,14 @@ interface GameDataPort {
      * goals have been scored yet or the integration is disabled.
      */
     suspend fun getLastGoal(gameId: GameId): Result<GoalEvent?>
+    /**
+     * Returns the most recent [PenaltyEvent] for [gameId], or `null` when no
+     * penalties have occurred yet or the integration is disabled. Unlike
+     * [getLastGoal] this has no score-change signal to trigger on, so it's
+     * meant to be called on-demand (operator presses a button after seeing
+     * a penalty on the ice), not polled.
+     */
+    suspend fun getLastPenalty(gameId: GameId): Result<PenaltyEvent?>
     /**
      * Returns the current roster (squad) for [teamId] — an optional
      * alternative to manually typing the "number,name" CSV roster.
