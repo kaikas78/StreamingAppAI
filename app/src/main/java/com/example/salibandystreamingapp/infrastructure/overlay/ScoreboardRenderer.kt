@@ -33,6 +33,16 @@ class ScoreboardRenderer(
     private val width: Int  = 720,
     private val height: Int = 80
 ) {
+    companion object {
+        // Team-name text shrinks to fit its colored zone rather than
+        // spilling into the neighbouring score zone, but never gets
+        // smaller than this so long short names stay legible.
+        private const val MIN_TEAM_TEXT_SIZE = 15f
+        // Small gap kept between team-name text and the score band so a
+        // fitted name never touches the zone boundary.
+        private const val TEAM_TEXT_EDGE_PAD = 6f
+    }
+
     // Paints are recreated per render with the state's colors, so we keep
     // them as lateinit fields to avoid allocating new objects every frame.
     private val bgPaint       = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -41,8 +51,9 @@ class ScoreboardRenderer(
         typeface  = Typeface.DEFAULT_BOLD
         textAlign = Paint.Align.CENTER
     }
+    private val baseTeamTextSize = 26f
     private val teamPaint     = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = 26f
+        textSize = baseTeamTextSize
         typeface = Typeface.DEFAULT_BOLD
     }
     private val periodLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -147,17 +158,24 @@ class ScoreboardRenderer(
             awayTextRight = scoreAreaRight - logoPad - logoSize - 8f
         }
 
-        // Home name — left-aligned with padding
+        // Home name — left-aligned with padding. Shrunk to fit the home
+        // zone's own width so a long short name never spills across the
+        // score-band boundary onto the score's background color (visible on
+        // the actual stream even when it looked fine in the on-phone chip,
+        // which simply grows its box to whatever width the text needs).
         teamPaint.textAlign = Paint.Align.LEFT
+        teamPaint.textSize  = fitTeamTextSize(homeText, scoreBandLeft - homeTextX - TEAM_TEXT_EDGE_PAD)
         canvas.drawText(homeText, homeTextX, textBaseY, teamPaint)
 
         // Score — centred in the score section
         canvas.drawText(scoreText, scoreCenterX, midY + scorePaint.textSize / 3f, scorePaint)
 
-        // Away name — right-aligned with padding
+        // Away name — right-aligned with padding, same shrink-to-fit as home.
         teamPaint.textAlign = Paint.Align.RIGHT
+        teamPaint.textSize  = fitTeamTextSize(awayText, awayTextRight - scoreBandRight - TEAM_TEXT_EDGE_PAD)
         canvas.drawText(awayText, awayTextRight, textBaseY, teamPaint)
         teamPaint.textAlign = Paint.Align.LEFT   // reset
+        teamPaint.textSize  = baseTeamTextSize   // reset for next frame/draw
 
         // ── Period + clock section (right 230 px) ─────────────────────────
         val showRound = state.roundDisplayVisible
@@ -198,6 +216,23 @@ class ScoreboardRenderer(
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────
+
+    /**
+     * Returns the largest text size (capped at [baseTeamTextSize], floored
+     * at [MIN_TEAM_TEXT_SIZE]) at which [text] measures within [maxWidth]
+     * using [teamPaint]'s current typeface. Keeps a team's name inside its
+     * own colored zone instead of drawing over the neighbouring one.
+     */
+    private fun fitTeamTextSize(text: String, maxWidth: Float): Float {
+        teamPaint.textSize = baseTeamTextSize
+        if (maxWidth <= 0f) return MIN_TEAM_TEXT_SIZE
+        val measuredWidth = teamPaint.measureText(text)
+        if (measuredWidth <= maxWidth) return baseTeamTextSize
+        // measureText scales ~linearly with textSize, so solve for the size
+        // that would exactly fit, then shave a hair off for rounding safety.
+        val fitted = baseTeamTextSize * (maxWidth / measuredWidth) * 0.97f
+        return fitted.coerceAtLeast(MIN_TEAM_TEXT_SIZE)
+    }
 
     private fun periodLabel(period: Period): String = when (period) {
         is Period.InProgress   -> "Erä ${period.number}"

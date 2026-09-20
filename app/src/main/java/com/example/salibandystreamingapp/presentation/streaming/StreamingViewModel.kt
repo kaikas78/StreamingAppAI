@@ -107,6 +107,19 @@ private const val GOAL_POLL_INTERVAL_SECONDS = 5
 /** Hard cap on poll attempts: 24 attempts * 5s = 120s (2 minutes) max. */
 private const val GOAL_POLL_MAX_ATTEMPTS = 24
 
+/**
+ * Torneopal updates its live-score endpoint (which drives the scoreboard)
+ * and its full match-event log (which [FetchLastGoalUseCase] reads for
+ * scorer/assist/team) independently on their backend. Right after a score
+ * change, the event log can briefly still end on the PREVIOUS goal — so
+ * fetching it immediately can return the previous goal's scorer, assist and
+ * team even though the score already shown is for the new one. These bound
+ * how many times [StreamingViewModel.fetchGoalAndShowBanner] re-fetches
+ * while waiting for the event log to catch up to the score it must match.
+ */
+private const val GOAL_EVENT_MATCH_MAX_ATTEMPTS = 4
+private const val GOAL_EVENT_MATCH_RETRY_DELAY_MS = 3_000L
+
 @HiltViewModel
 class StreamingViewModel @Inject constructor(
     private val startStreamUseCase: StartStreamUseCase,
@@ -159,6 +172,18 @@ class StreamingViewModel @Inject constructor(
 
     /** Pending reconnect attempt — cancelled on manual stop or on new connection. */
     private var reconnectJob: Job? = null
+
+    /**
+     * The in-flight [tryGoLiveOnYouTube] retry loop, if any. It runs for up to
+     * ~80s independently of [sessionJob], so without tracking it here a stop
+     * pressed mid-retry leaves it alive: stopStream() completes the broadcast,
+     * then this stray coroutine wakes up from its own delay and calls
+     * transitionBroadcastToLive(), flipping the just-ended broadcast back to
+     * "live" on YouTube even though the app has already disconnected.
+     * Cancelled on manual stop and superseded (not stacked) on every
+     * reconnect, since each one re-triggers a fresh StreamStatus.Live.
+     */
+    private var goLiveJob: Job? = null
 
     /**
      * Cancels all per-session flow subscriptions (video/audio encoder packets,
@@ -953,6 +978,11 @@ class StreamingViewModel @Inject constructor(
         isManualStop = true
         reconnectJob?.cancel()
         reconnectJob = null
+        // Cancel any in-flight "go live" retry loop so it can't fire a stray
+        // transitionBroadcastToLive() after this stop's transitionBroadcastToComplete()
+        // has already run — see goLiveJob's doc comment.
+        goLiveJob?.cancel()
+        goLiveJob = null
         // Cancel all per-session flow subscriptions immediately so no more packets
         // flow to the RTMP publisher after the user presses Stop.
         sessionJob?.cancel()
@@ -1479,7 +1509,7 @@ class StreamingViewModel @Inject constructor(
                         polled.awayGoals > goalsBaseline.awayGoals
                 }
             if (caughtUp != null) {
-                fetchGoalAndShowBanner(game)
+                fetchGoalAndShowBanner(game, caughtUp.homeGoals, caughtUp.awayGoals)
             }
             _uiState.update { it.copy(goalPollActive = false) }
         }
@@ -2206,7 +2236,7 @@ class StreamingViewModel @Inject constructor(
                      mergedScore.awayGoals > previousScore.awayGoals)
 
                 if (goalScored && _uiState.value.goalNotificationEnabled) {
-                    fetchGoalAndShowBanner(game)
+                    fetchGoalAndShowBanner(game, mergedScore.homeGoals, mergedScore.awayGoals)
                 }
 
                 // Auto-detect a new penalty the same way a new goal is
@@ -2302,11 +2332,36 @@ class StreamingViewModel @Inject constructor(
         )
     }
 
-    private fun fetchGoalAndShowBanner(game: Game) {
+    /**
+     * Fetches the latest goal event for [game] and shows it — but only once
+     * the fetched event's own cumulative score ([GoalEvent.homeGoals]/
+     * [GoalEvent.awayGoals]) actually matches [expectedHomeGoals]/
+     * [expectedAwayGoals], the score the scoreboard was just updated to.
+     * See [GOAL_EVENT_MATCH_MAX_ATTEMPTS]'s doc comment for why that can
+     * briefly disagree: without this check, the banner (scorer, assist, and
+     * which team's name is shown) could come from the PREVIOUS goal while
+     * the score on screen is already for the new one.
+     */
+    private fun fetchGoalAndShowBanner(game: Game, expectedHomeGoals: Int, expectedAwayGoals: Int) {
         viewModelScope.launch {
-            val goalResult = fetchLastGoalUseCase.execute(game.id)
-            val goal = goalResult.getOrNull()
-            showGoalBanner(goal)
+            repeat(GOAL_EVENT_MATCH_MAX_ATTEMPTS) { attempt ->
+                val goal = fetchLastGoalUseCase.execute(game.id).getOrNull()
+                val matchesCurrentScore = goal != null &&
+                    goal.homeGoals == expectedHomeGoals &&
+                    goal.awayGoals == expectedAwayGoals
+                if (matchesCurrentScore) {
+                    showGoalBanner(goal)
+                    return@launch
+                }
+                if (attempt < GOAL_EVENT_MATCH_MAX_ATTEMPTS - 1) delay(GOAL_EVENT_MATCH_RETRY_DELAY_MS)
+            }
+            // Event log never caught up to the score already on screen —
+            // skip the banner rather than risk attributing the wrong
+            // scorer/assist/team to this goal. The scoreboard itself
+            // (driven purely by the score delta, not this event) is
+            // unaffected either way.
+            Log.w("StreamingViewModel", "Goal event log never matched score " +
+                "$expectedHomeGoals-$expectedAwayGoals after $GOAL_EVENT_MATCH_MAX_ATTEMPTS attempts — banner skipped")
         }
     }
 
@@ -2410,7 +2465,12 @@ class StreamingViewModel @Inject constructor(
                         reconnectDelayMs = RECONNECT_INITIAL_DELAY_MS
                         // Also activate the YouTube broadcast so it goes live without
                         // requiring the user to click "Go Live" in YouTube Studio.
-                        viewModelScope.launch { tryGoLiveOnYouTube() }
+                        // Cancel any previous attempt first — a reconnect fires another
+                        // StreamStatus.Live, and two overlapping retry loops racing each
+                        // other against the YouTube API is exactly the kind of thing that
+                        // leaves the broadcast in an unpredictable state.
+                        goLiveJob?.cancel()
+                        goLiveJob = viewModelScope.launch { tryGoLiveOnYouTube() }
                     }
                     is StreamStatus.Error -> {
                         // Connection failed — kill the timeout watchdog and surface the
@@ -2597,6 +2657,11 @@ class StreamingViewModel @Inject constructor(
         var intervalMs = LIVE_TRANSITION_RETRY_INTERVAL_MS
         repeat(LIVE_TRANSITION_MAX_ATTEMPTS) { attempt ->
             if (attempt > 0) delay(intervalMs).also { intervalMs = (intervalMs * 2).coerceAtMost(LIVE_TRANSITION_MAX_INTERVAL_MS) }
+
+            // The user may have pressed Stop Stream while we were waiting — the
+            // broadcast has likely already been transitioned to "complete" by
+            // stopStream(), so going ahead here would flip it back to "live".
+            if (isManualStop) return
 
             val result = youTubeApiPort.transitionBroadcastToLive(accessToken, broadcastId)
             if (result.isSuccess) return   // ← done
