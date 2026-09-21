@@ -54,6 +54,15 @@ class MediaCodecAudioAdapter @Inject constructor() : AudioEncoderPort {
     @Volatile private var audioRecord: AudioRecord? = null
     @Volatile private var mediaCodec : MediaCodec?  = null
 
+    // Read on the encoding thread on every PCM chunk (runEncoding's loop),
+    // written from the UI thread via setMuted() — plain @Volatile is enough
+    // since it's a single flag with no compound state to keep consistent.
+    @Volatile private var isMuted = false
+
+    override fun setMuted(muted: Boolean) {
+        isMuted = muted
+    }
+
     @SuppressLint("MissingPermission")
     override fun start() {
         if (encodingJob?.isActive == true) return
@@ -112,6 +121,13 @@ class MediaCodecAudioAdapter @Inject constructor() : AudioEncoderPort {
                 // Read a chunk of PCM from the microphone.
                 val read = record.read(pcm, 0, pcm.size)
                 if (read <= 0) continue
+
+                // Muted: zero out the captured samples rather than skipping
+                // this chunk or stopping capture — the encoder keeps
+                // producing real (silent) AAC frames on schedule, so the
+                // audio track and its packet cadence look completely normal
+                // to the RTMP publisher and to YouTube.
+                if (isMuted) java.util.Arrays.fill(pcm, 0, read, 0)
 
                 // Feed PCM into the encoder.
                 val inIdx = codec.dequeueInputBuffer(10_000L)

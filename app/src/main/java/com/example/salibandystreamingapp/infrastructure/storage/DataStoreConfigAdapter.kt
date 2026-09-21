@@ -23,6 +23,10 @@ class DataStoreConfigAdapter @Inject constructor(
         val TORNEOPAL_ENABLED       = booleanPreferencesKey("torneopal_enabled")
         val TORNEOPAL_TEAM_ID       = stringPreferencesKey("torneopal_team_id")
         val EVENT_POLL_INTERVAL_SECS = intPreferencesKey("event_poll_interval_seconds")
+        val GOAL_EVENT_MATCH_MAX_ATTEMPTS   = intPreferencesKey("goal_event_match_max_attempts")
+        val GOAL_EVENT_MATCH_RETRY_DELAY_SECS = intPreferencesKey("goal_event_match_retry_delay_seconds")
+        val GOAL_POLL_MAX_ATTEMPTS    = intPreferencesKey("goal_poll_max_attempts")
+        val GOAL_POLL_INTERVAL_SECS   = intPreferencesKey("goal_poll_interval_seconds")
         val SCOREBOARD_ENABLED      = booleanPreferencesKey("scoreboard_enabled")
         val SCOREBOARD_POSITION     = stringPreferencesKey("scoreboard_position")
         val ADS_ENABLED             = booleanPreferencesKey("ads_enabled")
@@ -116,6 +120,36 @@ class DataStoreConfigAdapter @Inject constructor(
 
     override suspend fun setEventPollIntervalSeconds(seconds: Int) {
         dataStore.edit { prefs -> prefs[Keys.EVENT_POLL_INTERVAL_SECS] = seconds.coerceIn(10, 120) }
+    }
+
+    // ── Goal scorer/assist lookup reliability ───────────────────────────
+
+    override suspend fun getGoalEventMatchMaxAttempts(): Int =
+        dataStore.data.first()[Keys.GOAL_EVENT_MATCH_MAX_ATTEMPTS] ?: 4
+
+    override suspend fun setGoalEventMatchMaxAttempts(attempts: Int) {
+        dataStore.edit { prefs -> prefs[Keys.GOAL_EVENT_MATCH_MAX_ATTEMPTS] = attempts.coerceIn(1, 10) }
+    }
+
+    override suspend fun getGoalEventMatchRetryDelaySeconds(): Int =
+        dataStore.data.first()[Keys.GOAL_EVENT_MATCH_RETRY_DELAY_SECS] ?: 3
+
+    override suspend fun setGoalEventMatchRetryDelaySeconds(seconds: Int) {
+        dataStore.edit { prefs -> prefs[Keys.GOAL_EVENT_MATCH_RETRY_DELAY_SECS] = seconds.coerceIn(1, 15) }
+    }
+
+    override suspend fun getGoalPollMaxAttempts(): Int =
+        dataStore.data.first()[Keys.GOAL_POLL_MAX_ATTEMPTS] ?: 24
+
+    override suspend fun setGoalPollMaxAttempts(attempts: Int) {
+        dataStore.edit { prefs -> prefs[Keys.GOAL_POLL_MAX_ATTEMPTS] = attempts.coerceIn(1, 120) }
+    }
+
+    override suspend fun getGoalPollIntervalSeconds(): Int =
+        dataStore.data.first()[Keys.GOAL_POLL_INTERVAL_SECS] ?: 5
+
+    override suspend fun setGoalPollIntervalSeconds(seconds: Int) {
+        dataStore.edit { prefs -> prefs[Keys.GOAL_POLL_INTERVAL_SECS] = seconds.coerceIn(1, 30) }
     }
 
     // ── Scoreboard appearance ─────────────────────────────────────────────

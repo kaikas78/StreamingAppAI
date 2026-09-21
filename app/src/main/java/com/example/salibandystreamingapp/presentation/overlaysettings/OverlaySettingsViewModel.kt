@@ -40,6 +40,10 @@ class OverlaySettingsViewModel @Inject constructor(
             val config = configurationPort.getDefaultOverlayConfig()
             val autoReplayOnGoal = configurationPort.isAutoReplayOnGoalEnabled()
             val eventPollIntervalSeconds = configurationPort.getEventPollIntervalSeconds()
+            val goalEventMatchMaxAttempts = configurationPort.getGoalEventMatchMaxAttempts()
+            val goalEventMatchRetryDelaySeconds = configurationPort.getGoalEventMatchRetryDelaySeconds()
+            val goalPollMaxAttempts = configurationPort.getGoalPollMaxAttempts()
+            val goalPollIntervalSeconds = configurationPort.getGoalPollIntervalSeconds()
             manageAdvertisementsUseCase.getAll()
                 .onSuccess { ads ->
                     _uiState.update {
@@ -48,6 +52,10 @@ class OverlaySettingsViewModel @Inject constructor(
                             advertisements = ads,
                             autoReplayOnGoalEnabled = autoReplayOnGoal,
                             eventPollIntervalSeconds = eventPollIntervalSeconds,
+                            goalEventMatchMaxAttempts = goalEventMatchMaxAttempts,
+                            goalEventMatchRetryDelaySeconds = goalEventMatchRetryDelaySeconds,
+                            goalPollMaxAttempts = goalPollMaxAttempts,
+                            goalPollIntervalSeconds = goalPollIntervalSeconds,
                             isLoading = false,
                         )
                     }
@@ -58,6 +66,10 @@ class OverlaySettingsViewModel @Inject constructor(
                             config = config,
                             autoReplayOnGoalEnabled = autoReplayOnGoal,
                             eventPollIntervalSeconds = eventPollIntervalSeconds,
+                            goalEventMatchMaxAttempts = goalEventMatchMaxAttempts,
+                            goalEventMatchRetryDelaySeconds = goalEventMatchRetryDelaySeconds,
+                            goalPollMaxAttempts = goalPollMaxAttempts,
+                            goalPollIntervalSeconds = goalPollIntervalSeconds,
                             isLoading = false,
                         )
                     }
@@ -103,6 +115,53 @@ class OverlaySettingsViewModel @Inject constructor(
         viewModelScope.launch {
             configurationPort.setEventPollIntervalSeconds(clamped)
             _uiState.update { it.copy(eventPollIntervalSeconds = clamped) }
+        }
+    }
+
+    /**
+     * How many times [StreamingViewModel.fetchGoalAndShowBanner] re-fetches
+     * Torneopal's goal-event log while waiting for it to catch up to the
+     * score already on the scoreboard, before giving up on showing a goal
+     * banner for that goal at all. Persisted immediately, same pattern as
+     * [setEventPollIntervalSeconds] — takes effect on the very next goal.
+     */
+    fun setGoalEventMatchMaxAttempts(attempts: Int) {
+        val clamped = attempts.coerceIn(1, 10)
+        viewModelScope.launch {
+            configurationPort.setGoalEventMatchMaxAttempts(clamped)
+            _uiState.update { it.copy(goalEventMatchMaxAttempts = clamped) }
+        }
+    }
+
+    /** Delay in seconds between the retries counted by [setGoalEventMatchMaxAttempts]. */
+    fun setGoalEventMatchRetryDelaySeconds(seconds: Int) {
+        val clamped = seconds.coerceIn(1, 15)
+        viewModelScope.launch {
+            configurationPort.setGoalEventMatchRetryDelaySeconds(clamped)
+            _uiState.update { it.copy(goalEventMatchRetryDelaySeconds = clamped) }
+        }
+    }
+
+    /**
+     * How many times the ⚽/goal button's bounded catch-up poll
+     * ([StreamingViewModel.toggleGoalDetailPoll]) checks Torneopal before
+     * giving up on ever seeing the score move past its baseline. Persisted
+     * immediately; only affects a poll started after the change.
+     */
+    fun setGoalPollMaxAttempts(attempts: Int) {
+        val clamped = attempts.coerceIn(1, 120)
+        viewModelScope.launch {
+            configurationPort.setGoalPollMaxAttempts(clamped)
+            _uiState.update { it.copy(goalPollMaxAttempts = clamped) }
+        }
+    }
+
+    /** How often, in seconds, the ⚽/goal button's catch-up poll checks Torneopal. */
+    fun setGoalPollIntervalSeconds(seconds: Int) {
+        val clamped = seconds.coerceIn(1, 30)
+        viewModelScope.launch {
+            configurationPort.setGoalPollIntervalSeconds(clamped)
+            _uiState.update { it.copy(goalPollIntervalSeconds = clamped) }
         }
     }
 

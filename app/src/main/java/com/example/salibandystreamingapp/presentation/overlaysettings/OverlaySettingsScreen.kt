@@ -183,6 +183,104 @@ fun OverlaySettingsScreen(
                 Spacer(Modifier.height(16.dp))
             }
 
+            // ── Goal scorer/assist lookup reliability ───────────────────────
+            item {
+                Text("Goal detection", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Torneopal can briefly report a score change before its " +
+                        "scorer/assist details catch up, which would otherwise show " +
+                        "the previous goal's scorer or team. These settings control " +
+                        "how hard the app retries before giving up on showing that " +
+                        "detail.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(12.dp))
+
+                Text(
+                    "After an automatically-detected goal",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    var matchAttemptsText by remember(uiState.goalEventMatchMaxAttempts) {
+                        mutableStateOf(uiState.goalEventMatchMaxAttempts.toString())
+                    }
+                    OutlinedTextField(
+                        value = matchAttemptsText,
+                        onValueChange = { text ->
+                            matchAttemptsText = text
+                            text.toIntOrNull()?.let { viewModel.setGoalEventMatchMaxAttempts(it) }
+                        },
+                        label = { Text("Retries (1-10)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                    var matchDelayText by remember(uiState.goalEventMatchRetryDelaySeconds) {
+                        mutableStateOf(uiState.goalEventMatchRetryDelaySeconds.toString())
+                    }
+                    OutlinedTextField(
+                        value = matchDelayText,
+                        onValueChange = { text ->
+                            matchDelayText = text
+                            text.toIntOrNull()?.let { viewModel.setGoalEventMatchRetryDelaySeconds(it) }
+                        },
+                        label = { Text("Seconds apart (1-15)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+
+                Text(
+                    "After pressing the ⚽ goal button",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    var goalPollAttemptsText by remember(uiState.goalPollMaxAttempts) {
+                        mutableStateOf(uiState.goalPollMaxAttempts.toString())
+                    }
+                    OutlinedTextField(
+                        value = goalPollAttemptsText,
+                        onValueChange = { text ->
+                            goalPollAttemptsText = text
+                            text.toIntOrNull()?.let { viewModel.setGoalPollMaxAttempts(it) }
+                        },
+                        label = { Text("Checks (1-120)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                    var goalPollIntervalText by remember(uiState.goalPollIntervalSeconds) {
+                        mutableStateOf(uiState.goalPollIntervalSeconds.toString())
+                    }
+                    OutlinedTextField(
+                        value = goalPollIntervalText,
+                        onValueChange = { text ->
+                            goalPollIntervalText = text
+                            text.toIntOrNull()?.let { viewModel.setGoalPollIntervalSeconds(it) }
+                        },
+                        label = { Text("Seconds apart (1-30)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(16.dp))
+            }
+
             // ── Advertisement toggle ──────────────────────────────────────
             item {
                 Text("Advertisements", style = MaterialTheme.typography.titleMedium)

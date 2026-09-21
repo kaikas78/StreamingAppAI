@@ -54,6 +54,8 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -519,6 +521,15 @@ fun StreamingScreen(
                 progress    = uiState.replayProgress,
                 onClick     = viewModel::triggerReplay,
             )
+            // ── Microphone mute toggle — placed right next to Settings so
+            // it's always in the same, predictable spot in the top bar. ────
+            IconButton(onClick = viewModel::toggleMicMuted) {
+                Icon(
+                    if (uiState.micMuted) Icons.Default.MicOff else Icons.Default.Mic,
+                    contentDescription = if (uiState.micMuted) "Mikrofoni mykistetty — avaa mykistys" else "Mykistä mikrofoni",
+                    tint = if (uiState.micMuted) Color(0xFFFFC107) else Color.White
+                )
+            }
             IconButton(onClick = onNavigateToOverlaySettings) {
                 Icon(Icons.Default.Settings, contentDescription = "Overlay settings", tint = Color.White)
             }

@@ -10,6 +10,20 @@ interface AudioEncoderPort {
     /** Stop capture and release all resources. */
     fun stop()
 
+    /**
+     * Mutes/unmutes the operator-facing microphone toggle. The microphone
+     * keeps being captured and AAC-encoded either way — [muted] just
+     * substitutes silence for the real PCM samples before they're encoded,
+     * so [encodedPackets] never stops flowing. Stopping the audio track
+     * outright (or gating it, the way video replay does) makes YouTube flag
+     * the stream for missing/too-low audio packets — see the "Audio always
+     * flows to the publisher — never gated" comment in
+     * StreamingViewModel.startStream for the same constraint on the replay
+     * path. Safe to call before [start] — the flag is just remembered for
+     * when capture begins.
+     */
+    fun setMuted(muted: Boolean)
+
     /** Encoded AAC packets ready to be forwarded to the stream publisher. */
     val encodedPackets: Flow<EncodedPacket>
 

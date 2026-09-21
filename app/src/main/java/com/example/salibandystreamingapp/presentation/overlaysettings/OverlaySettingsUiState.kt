@@ -10,6 +10,14 @@ data class OverlaySettingsUiState(
     val autoReplayOnGoalEnabled: Boolean = true,
     /** See ConfigurationPort.getEventPollIntervalSeconds — Torneopal score/goal poll interval (10-120s). */
     val eventPollIntervalSeconds: Int = 30,
+    /** See ConfigurationPort.getGoalEventMatchMaxAttempts (1-10). */
+    val goalEventMatchMaxAttempts: Int = 4,
+    /** See ConfigurationPort.getGoalEventMatchRetryDelaySeconds (1-15s). */
+    val goalEventMatchRetryDelaySeconds: Int = 3,
+    /** See ConfigurationPort.getGoalPollMaxAttempts — ⚽ button catch-up poll (1-120). */
+    val goalPollMaxAttempts: Int = 24,
+    /** See ConfigurationPort.getGoalPollIntervalSeconds — ⚽ button catch-up poll (1-30s). */
+    val goalPollIntervalSeconds: Int = 5,
     val isLoading: Boolean = false,
     val errorMessage: String? = null
 )

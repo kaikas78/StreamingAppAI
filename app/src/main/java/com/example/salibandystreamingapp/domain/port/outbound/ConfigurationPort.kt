@@ -39,6 +39,50 @@ interface ConfigurationPort {
     suspend fun getEventPollIntervalSeconds(): Int
     suspend fun setEventPollIntervalSeconds(seconds: Int)
 
+    // ── Goal scorer/assist lookup reliability ───────────────────────────
+    /**
+     * Torneopal updates its live-score endpoint (what [getEventPollIntervalSeconds]
+     * polls) and its full match-event log (what the goal banner's scorer/
+     * assist/team come from) independently on their backend, so the event
+     * log can briefly still be one goal behind right after a score change.
+     * [StreamingViewModel.fetchGoalAndShowBanner] re-fetches the event log
+     * up to this many times, waiting [getGoalEventMatchRetryDelaySeconds]
+     * between attempts, until it actually matches the score already on the
+     * scoreboard — rather than ever showing a banner for the wrong goal.
+     * Range 1–10. Default: 4.
+     */
+    suspend fun getGoalEventMatchMaxAttempts(): Int
+    suspend fun setGoalEventMatchMaxAttempts(attempts: Int)
+
+    /**
+     * Delay in seconds between the retries counted by
+     * [getGoalEventMatchMaxAttempts]. Range 1–15. Default: 3.
+     */
+    suspend fun getGoalEventMatchRetryDelaySeconds(): Int
+    suspend fun setGoalEventMatchRetryDelaySeconds(seconds: Int)
+
+    /**
+     * How many times the bounded catch-up poll started by the ⚽/goal
+     * button ([StreamingViewModel.toggleGoalDetailPoll]) checks Torneopal
+     * before giving up on ever seeing the score move past its baseline.
+     * See [getGoalPollIntervalSeconds] for the gap between checks — the two
+     * together bound the total wait (the defaults, 24 × 5 s, wait up to
+     * 2 minutes). Range 1–120. Default: 24.
+     */
+    suspend fun getGoalPollMaxAttempts(): Int
+    suspend fun setGoalPollMaxAttempts(attempts: Int)
+
+    /**
+     * How often, in seconds, the ⚽/goal button's catch-up poll
+     * ([StreamingViewModel.toggleGoalDetailPoll]) checks Torneopal for the
+     * score to move past its baseline. Independent of
+     * [getEventPollIntervalSeconds] — this is a short, bounded burst tied
+     * to an explicit operator action, not the continuous background poll.
+     * Range 1–30. Default: 5.
+     */
+    suspend fun getGoalPollIntervalSeconds(): Int
+    suspend fun setGoalPollIntervalSeconds(seconds: Int)
+
     // ── Scoreboard appearance ─────────────────────────────────────────────
     suspend fun getHomeTeamLogoUrl(): String
     suspend fun saveHomeTeamLogoUrl(url: String)

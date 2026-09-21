@@ -195,6 +195,14 @@ data class StreamingUiState(
     val availableCameras: List<CameraOption> = emptyList(),
     /** Whether the on-screen camera-picker panel is expanded. */
     val cameraPickerExpanded: Boolean = false,
+    // ── Microphone ────────────────────────────────────────────────────────
+    /**
+     * True when the operator has muted the microphone via the top bar's
+     * mic button. The audio pipeline itself keeps running either way —
+     * see StreamingViewModel.toggleMicMuted's KDoc for why silence is
+     * substituted rather than the audio track being stopped.
+     */
+    val micMuted: Boolean = false,
     // ── Live team-name correction ────────────────────────────────────────
     /**
      * Which team's "edit name" dialog is open: true = home, false = away,

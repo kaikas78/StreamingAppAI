@@ -100,25 +100,16 @@ private const val STREAM_STALL_RECOVERY_GRACE_MS = 8_000L
  *  just bounds how late an advance can fire relative to the configured time. */
 private const val AD_ROTATION_CHECK_INTERVAL_MS = 1_000L
 
-/** Poll interval for the bounded post-goal Torneopal detail poll (manual
- *  score override mode) — see toggleGoalDetailPoll(). */
-private const val GOAL_POLL_INTERVAL_SECONDS = 5
-
-/** Hard cap on poll attempts: 24 attempts * 5s = 120s (2 minutes) max. */
-private const val GOAL_POLL_MAX_ATTEMPTS = 24
-
 /**
- * Torneopal updates its live-score endpoint (which drives the scoreboard)
- * and its full match-event log (which [FetchLastGoalUseCase] reads for
- * scorer/assist/team) independently on their backend. Right after a score
- * change, the event log can briefly still end on the PREVIOUS goal — so
- * fetching it immediately can return the previous goal's scorer, assist and
- * team even though the score already shown is for the new one. These bound
- * how many times [StreamingViewModel.fetchGoalAndShowBanner] re-fetches
- * while waiting for the event log to catch up to the score it must match.
+ * The bounded post-goal Torneopal detail poll's attempt count/interval
+ * (toggleGoalDetailPoll) and the goal-event-log retry count/delay
+ * (fetchGoalAndShowBanner) all used to be fixed constants here. They're now
+ * operator-configurable from Overlay Settings → Goal detection, re-read
+ * fresh from [ConfigurationPort] at the point each poll/retry loop starts
+ * rather than cached — see ConfigurationPort.getGoalPollMaxAttempts,
+ * getGoalPollIntervalSeconds, getGoalEventMatchMaxAttempts and
+ * getGoalEventMatchRetryDelaySeconds for the defaults and valid ranges.
  */
-private const val GOAL_EVENT_MATCH_MAX_ATTEMPTS = 4
-private const val GOAL_EVENT_MATCH_RETRY_DELAY_MS = 3_000L
 
 @HiltViewModel
 class StreamingViewModel @Inject constructor(
@@ -494,6 +485,21 @@ class StreamingViewModel @Inject constructor(
         val expanding = !_uiState.value.cameraPickerExpanded
         _uiState.update { it.copy(cameraPickerExpanded = expanding) }
         if (expanding) refreshAvailableCameras()
+    }
+
+    /**
+     * Mutes/unmutes the microphone from the top bar's mic button. Works
+     * whether or not the stream is live yet — the flag is just remembered
+     * and applied the moment [AudioEncoderPort.start] actually begins
+     * capturing (see [startStream]). See [AudioEncoderPort.setMuted]'s KDoc
+     * for why muting substitutes silence rather than stopping or gating the
+     * audio track: YouTube flags a stream whose audio track goes silent
+     * outright, the same reason live audio is never gated during a replay.
+     */
+    fun toggleMicMuted() {
+        val muted = !_uiState.value.micMuted
+        _uiState.update { it.copy(micMuted = muted) }
+        audioEncoderPort.setMuted(muted)
     }
 
     /**
@@ -940,6 +946,7 @@ class StreamingViewModel @Inject constructor(
 
                     // ── Audio pipeline ───────────────────────────────────────
                     audioEncoderPort.start()
+                    audioEncoderPort.setMuted(_uiState.value.micMuted)
 
                     audioEncoderPort.audioInfo
                         .onEach { (sampleRate, isStereo) ->
@@ -1455,8 +1462,10 @@ class StreamingViewModel @Inject constructor(
      * this poll exists for the case where the operator sees a goal happen
      * live and taps ⚽ before Torneopal's own event data has caught up.
      *
-     * The poll gives up after [GOAL_POLL_MAX_ATTEMPTS] * [GOAL_POLL_INTERVAL_SECONDS]
-     * (2 minutes) if Torneopal never catches up, and can be cancelled early
+     * The poll gives up after ConfigurationPort.getGoalPollMaxAttempts() *
+     * ConfigurationPort.getGoalPollIntervalSeconds() (2 minutes with the
+     * defaults of 24 × 5 s, configurable from Overlay Settings → Goal
+     * detection) if Torneopal never catches up, and can be cancelled early
      * by tapping the ⚽ button again while it is running. Instant replay is
      * triggered the same way it is for the manual picker — that behavior is
      * unchanged.
@@ -1499,8 +1508,10 @@ class StreamingViewModel @Inject constructor(
 
         val goalsBaseline = _uiState.value.currentScore
         goalPollJob = viewModelScope.launch {
-            val caughtUp = syncScoreUseCase.execute(game.id, intervalSeconds = GOAL_POLL_INTERVAL_SECONDS)
-                .take(GOAL_POLL_MAX_ATTEMPTS)
+            val pollIntervalSeconds = configurationPort.getGoalPollIntervalSeconds()
+            val pollMaxAttempts     = configurationPort.getGoalPollMaxAttempts()
+            val caughtUp = syncScoreUseCase.execute(game.id, intervalSeconds = pollIntervalSeconds)
+                .take(pollMaxAttempts)
                 .onEach { polled -> maybeResumeClockAfterGoal(polled) }
                 .catch { }
                 .firstOrNull { polled ->
@@ -2175,13 +2186,14 @@ class StreamingViewModel @Inject constructor(
                 // case independently to watch for Torneopal catching up.
                 if (_uiState.value.manualScoreOverrideEnabled) return@onEach
 
-                // Fallback resume check for a goal-paused clock: the 5s
+                // Fallback resume check for a goal-paused clock: the
                 // goal-detail poll (toggleGoalDetailPoll) already checks this
                 // on every tick for a fast resume, but it gives up after
-                // GOAL_POLL_MAX_ATTEMPTS — this regular poll keeps checking
-                // for as long as the clock stays paused afterward, using the
-                // fresh, unmerged newScore (not mergedScore below, which may
-                // intentionally be withholding Torneopal's time).
+                // its configured attempt count (ConfigurationPort.getGoalPollMaxAttempts)
+                // — this regular poll keeps checking for as long as the
+                // clock stays paused afterward, using the fresh, unmerged
+                // newScore (not mergedScore below, which may intentionally
+                // be withholding Torneopal's time).
                 maybeResumeClockAfterGoal(newScore)
 
                 val previousScore = _uiState.value.currentScore
@@ -2337,14 +2349,21 @@ class StreamingViewModel @Inject constructor(
      * the fetched event's own cumulative score ([GoalEvent.homeGoals]/
      * [GoalEvent.awayGoals]) actually matches [expectedHomeGoals]/
      * [expectedAwayGoals], the score the scoreboard was just updated to.
-     * See [GOAL_EVENT_MATCH_MAX_ATTEMPTS]'s doc comment for why that can
-     * briefly disagree: without this check, the banner (scorer, assist, and
-     * which team's name is shown) could come from the PREVIOUS goal while
-     * the score on screen is already for the new one.
+     * Torneopal updates its live-score endpoint and its full match-event
+     * log (which this reads for scorer/assist/team) independently on their
+     * backend, so the event log can briefly still end on the PREVIOUS goal
+     * right after a score change — without this check the banner (scorer,
+     * assist, and which team's name is shown) could come from that previous
+     * goal while the score on screen is already for the new one. How many
+     * times this retries, and how far apart, are operator-configurable —
+     * see ConfigurationPort.getGoalEventMatchMaxAttempts and
+     * getGoalEventMatchRetryDelaySeconds (Overlay Settings → Goal detection).
      */
     private fun fetchGoalAndShowBanner(game: Game, expectedHomeGoals: Int, expectedAwayGoals: Int) {
         viewModelScope.launch {
-            repeat(GOAL_EVENT_MATCH_MAX_ATTEMPTS) { attempt ->
+            val maxAttempts  = configurationPort.getGoalEventMatchMaxAttempts()
+            val retryDelayMs = configurationPort.getGoalEventMatchRetryDelaySeconds() * 1_000L
+            repeat(maxAttempts) { attempt ->
                 val goal = fetchLastGoalUseCase.execute(game.id).getOrNull()
                 val matchesCurrentScore = goal != null &&
                     goal.homeGoals == expectedHomeGoals &&
@@ -2353,7 +2372,7 @@ class StreamingViewModel @Inject constructor(
                     showGoalBanner(goal)
                     return@launch
                 }
-                if (attempt < GOAL_EVENT_MATCH_MAX_ATTEMPTS - 1) delay(GOAL_EVENT_MATCH_RETRY_DELAY_MS)
+                if (attempt < maxAttempts - 1) delay(retryDelayMs)
             }
             // Event log never caught up to the score already on screen —
             // skip the banner rather than risk attributing the wrong
@@ -2361,7 +2380,7 @@ class StreamingViewModel @Inject constructor(
             // (driven purely by the score delta, not this event) is
             // unaffected either way.
             Log.w("StreamingViewModel", "Goal event log never matched score " +
-                "$expectedHomeGoals-$expectedAwayGoals after $GOAL_EVENT_MATCH_MAX_ATTEMPTS attempts — banner skipped")
+                "$expectedHomeGoals-$expectedAwayGoals after $maxAttempts attempts — banner skipped")
         }
     }
 
