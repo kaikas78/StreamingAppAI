@@ -25,3 +25,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "SalibandyStreamingApp"
 include(":app")
+include(":shared")

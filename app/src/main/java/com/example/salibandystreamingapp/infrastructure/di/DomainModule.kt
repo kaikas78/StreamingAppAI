@@ -11,6 +11,13 @@ import com.example.salibandystreamingapp.domain.port.inbound.StartStreamUseCase
 import com.example.salibandystreamingapp.domain.port.inbound.StopStreamUseCase
 import com.example.salibandystreamingapp.domain.port.inbound.SyncScoreUseCase
 import com.example.salibandystreamingapp.domain.port.inbound.UpdateScoreManuallyUseCase
+import com.example.salibandystreamingapp.domain.port.outbound.AssetStoragePort
+import com.example.salibandystreamingapp.domain.port.outbound.ConfigurationPort
+import com.example.salibandystreamingapp.domain.port.outbound.GameDataPort
+import com.example.salibandystreamingapp.domain.port.outbound.OverlayRendererPort
+import com.example.salibandystreamingapp.domain.port.outbound.StreamPublisherPort
+import com.example.salibandystreamingapp.domain.port.outbound.VideoEncoderPort
+import com.example.salibandystreamingapp.domain.port.outbound.YouTubeApiPort
 import com.example.salibandystreamingapp.domain.usecase.ConfigureOverlayUseCaseImpl
 import com.example.salibandystreamingapp.domain.usecase.FetchLastGoalUseCaseImpl
 import com.example.salibandystreamingapp.domain.usecase.FetchLastPenaltyUseCaseImpl
@@ -22,46 +29,75 @@ import com.example.salibandystreamingapp.domain.usecase.StartStreamUseCaseImpl
 import com.example.salibandystreamingapp.domain.usecase.StopStreamUseCaseImpl
 import com.example.salibandystreamingapp.domain.usecase.SyncScoreUseCaseImpl
 import com.example.salibandystreamingapp.domain.usecase.UpdateScoreManuallyUseCaseImpl
-import dagger.Binds
 import dagger.Module
+import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import javax.inject.Singleton
 
+/**
+ * Wires the (now KMP-shared, `:shared` module) domain use cases into Hilt.
+ *
+ * These use cases live in `commonMain` and intentionally have plain
+ * constructors with no DI-framework annotations — `javax.inject.Inject`
+ * doesn't exist outside the JVM, so a class meant to be reused from an iOS
+ * target one day can't carry that annotation. Hilt wiring happens here,
+ * explicitly, instead of via `@Inject constructor` + `@Binds` like the rest
+ * of the app. See specs/features/ios-support.md.
+ */
 @Module
 @InstallIn(SingletonComponent::class)
-abstract class DomainModule {
+object DomainModule {
 
-    @Binds @Singleton
-    abstract fun bindSelectGameUseCase(impl: SelectGameUseCaseImpl): SelectGameUseCase
+    @Provides @Singleton
+    fun provideSelectGameUseCase(gameDataPort: GameDataPort): SelectGameUseCase =
+        SelectGameUseCaseImpl(gameDataPort)
 
-    @Binds @Singleton
-    abstract fun bindSyncScoreUseCase(impl: SyncScoreUseCaseImpl): SyncScoreUseCase
+    @Provides @Singleton
+    fun provideSyncScoreUseCase(gameDataPort: GameDataPort): SyncScoreUseCase =
+        SyncScoreUseCaseImpl(gameDataPort)
 
-    @Binds @Singleton
-    abstract fun bindStartStreamUseCase(impl: StartStreamUseCaseImpl): StartStreamUseCase
+    @Provides @Singleton
+    fun provideStartStreamUseCase(
+        videoEncoderPort: VideoEncoderPort,
+        streamPublisherPort: StreamPublisherPort
+    ): StartStreamUseCase =
+        StartStreamUseCaseImpl(videoEncoderPort, streamPublisherPort)
 
-    @Binds @Singleton
-    abstract fun bindStopStreamUseCase(impl: StopStreamUseCaseImpl): StopStreamUseCase
+    @Provides @Singleton
+    fun provideStopStreamUseCase(
+        streamPublisherPort: StreamPublisherPort,
+        videoEncoderPort: VideoEncoderPort,
+        youTubeApiPort: YouTubeApiPort,
+        configurationPort: ConfigurationPort
+    ): StopStreamUseCase =
+        StopStreamUseCaseImpl(streamPublisherPort, videoEncoderPort, youTubeApiPort, configurationPort)
 
-    @Binds @Singleton
-    abstract fun bindUpdateScoreManuallyUseCase(impl: UpdateScoreManuallyUseCaseImpl): UpdateScoreManuallyUseCase
+    @Provides @Singleton
+    fun provideUpdateScoreManuallyUseCase(overlayRendererPort: OverlayRendererPort): UpdateScoreManuallyUseCase =
+        UpdateScoreManuallyUseCaseImpl(overlayRendererPort)
 
-    @Binds @Singleton
-    abstract fun bindConfigureOverlayUseCase(impl: ConfigureOverlayUseCaseImpl): ConfigureOverlayUseCase
+    @Provides @Singleton
+    fun provideConfigureOverlayUseCase(configurationPort: ConfigurationPort): ConfigureOverlayUseCase =
+        ConfigureOverlayUseCaseImpl(configurationPort)
 
-    @Binds @Singleton
-    abstract fun bindManageAdvertisementsUseCase(impl: ManageAdvertisementsUseCaseImpl): ManageAdvertisementsUseCase
+    @Provides @Singleton
+    fun provideManageAdvertisementsUseCase(assetStoragePort: AssetStoragePort): ManageAdvertisementsUseCase =
+        ManageAdvertisementsUseCaseImpl(assetStoragePort)
 
-    @Binds @Singleton
-    abstract fun bindFetchLastGoalUseCase(impl: FetchLastGoalUseCaseImpl): FetchLastGoalUseCase
+    @Provides @Singleton
+    fun provideFetchLastGoalUseCase(gameDataPort: GameDataPort): FetchLastGoalUseCase =
+        FetchLastGoalUseCaseImpl(gameDataPort)
 
-    @Binds @Singleton
-    abstract fun bindFetchLastPenaltyUseCase(impl: FetchLastPenaltyUseCaseImpl): FetchLastPenaltyUseCase
+    @Provides @Singleton
+    fun provideFetchLastPenaltyUseCase(gameDataPort: GameDataPort): FetchLastPenaltyUseCase =
+        FetchLastPenaltyUseCaseImpl(gameDataPort)
 
-    @Binds @Singleton
-    abstract fun bindFetchTeamRosterUseCase(impl: FetchTeamRosterUseCaseImpl): FetchTeamRosterUseCase
+    @Provides @Singleton
+    fun provideFetchTeamRosterUseCase(gameDataPort: GameDataPort): FetchTeamRosterUseCase =
+        FetchTeamRosterUseCaseImpl(gameDataPort)
 
-    @Binds @Singleton
-    abstract fun bindFetchPeriodLengthUseCase(impl: FetchPeriodLengthUseCaseImpl): FetchPeriodLengthUseCase
+    @Provides @Singleton
+    fun provideFetchPeriodLengthUseCase(gameDataPort: GameDataPort): FetchPeriodLengthUseCase =
+        FetchPeriodLengthUseCaseImpl(gameDataPort)
 }

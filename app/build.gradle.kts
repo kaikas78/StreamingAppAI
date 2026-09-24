@@ -53,6 +53,9 @@ android {
 }
 
 dependencies {
+    // Shared domain layer (KMP-ready, see :shared)
+    implementation(project(":shared"))
+
     // AndroidX Core
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
