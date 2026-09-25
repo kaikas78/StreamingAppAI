@@ -109,6 +109,10 @@ dependencies {
     // Unit tests
     testImplementation(libs.junit.jupiter.api)
     testRuntimeOnly(libs.junit.jupiter.engine)
+    // Required alongside the engine above for Gradle 9 to run a
+    // useJUnitPlatform() test task at all -- see this catalog entry's
+    // comment in gradle/libs.versions.toml for why.
+    testRuntimeOnly(libs.junit.platform.launcher)
     testImplementation(libs.junit.jupiter.params)
     testImplementation(libs.mockk)
     testImplementation(libs.turbine)

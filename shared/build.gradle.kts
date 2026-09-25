@@ -31,6 +31,10 @@ kotlin {
             dependencies {
                 implementation(libs.junit.jupiter.api)
                 runtimeOnly(libs.junit.jupiter.engine)
+                // Required alongside the engine above for Gradle 9 to run a
+                // useJUnitPlatform() test task at all -- see this catalog
+                // entry's comment in gradle/libs.versions.toml for why.
+                runtimeOnly(libs.junit.platform.launcher)
                 implementation(libs.junit.jupiter.params)
                 implementation(libs.mockk)
                 implementation(libs.turbine)

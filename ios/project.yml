@@ -28,7 +28,13 @@ packages:
   # Xcode 26 / Swift 6 and has a materially different (async) API.
   HaishinKit:
     url: https://github.com/HaishinKit/HaishinKit.swift
-    exact: "1.9.9"
+    # XcodeGen's key for an exact-version SPM requirement is `exactVersion`,
+    # not `exact` -- the latter isn't a recognized requirement key at all,
+    # which is what the 2026-09-25 CI run's "Parsing project spec failed:
+    # Unknown package requirement" error was pointing at (this was this
+    # whole iOS project's first real signal from an actual XcodeGen/Xcode
+    # toolchain, not a guess this time).
+    exactVersion: "1.9.9"
 targets:
   FloorballStreamer:
     type: application
