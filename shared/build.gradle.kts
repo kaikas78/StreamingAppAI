@@ -61,5 +61,14 @@ android {
         unitTests.all {
             it.useJUnitPlatform()
         }
+        // SyncScoreUseCaseImpl's failure-path logging calls the real
+        // android.util.Log (see DomainLogger.android.kt) -- on the plain
+        // JVM unit-test runner (no Robolectric here) every android.util.*
+        // stub throws instead of no-oping unless this is set, which is
+        // what made SyncScoreUseCaseTest's "should not cancel on single
+        // fetch error" case blow up the flow with an uncaught
+        // RuntimeException the moment it hit the onFailure branch (see the
+        // 2026-09-25 CI run this fixes).
+        unitTests.isReturnDefaultValues = true
     }
 }

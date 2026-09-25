@@ -113,3 +113,10 @@ targets:
       base:
         SWIFT_VERSION: "5.0"
         IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+        # Unlike the app target above (which gets Generated/Info.plist via
+        # its `info:` key), XcodeGen doesn't auto-generate one for a
+        # bundle.unit-test target -- without this, `xcodebuild
+        # build-for-testing` fails at the code-signing step with "does not
+        # have an Info.plist file and one is not being generated
+        # automatically" (see the 2026-09-25 CI run this fixes).
+        GENERATE_INFOPLIST_FILE: YES
