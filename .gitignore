@@ -8,7 +8,12 @@
 /.idea/navEditor.xml
 /.idea/assetWizardSettings.xml
 .DS_Store
-/build
+# Was `/build` (anchored to the repo root only, so it never matched
+# app/build/ or shared/build/ -- 404 shared/build/ Gradle/AGP build
+# artifacts ended up tracked in git as a result). Unanchored so it matches
+# a `build/` directory at any depth, matching standard Android/Gradle
+# multi-module practice.
+build/
 /captures
 .externalNativeBuild
 .cxx
