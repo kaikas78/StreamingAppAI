@@ -10,7 +10,7 @@ import Foundation
 /// Mirrors Android's `SavedTeam` Room entity (a name/logo/roster/color
 /// preset the operator can reuse across games), used by Game Selection's
 /// "saved teams" picker and Streaming's live team-swap editor.
-struct SavedTeam: Equatable, Identifiable {
+struct SavedTeam: Equatable, Identifiable, Codable {
     let id: String
     var name: String
     var shortName: String

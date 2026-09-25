@@ -2,12 +2,14 @@ import Foundation
 
 // `Advertisement`/`AdvertisementMediaType` are defined in Phase 2's
 // OverlayModels.swift without Codable conformance (Phase 2 never persisted
-// one). Retroactively conforming them here — in the same module, both
-// simple property-only types — lets `JSONEncoder`/`JSONDecoder` synthesize
-// `encode(to:)`/`init(from:)` automatically; this is standard Swift
-// behavior, not a library-API guess like this project's HaishinKit code.
+// one). `AdvertisementMediaType` (a raw-value enum) can pick up Codable via
+// a retroactive extension from any file, but `Advertisement` (a struct)
+// cannot -- Swift only auto-synthesizes a struct's encode(to:)/init(from:)
+// when the conformance is declared in the SAME file as the struct itself
+// (see the 2026-09-25 CI run this fixes: "extension outside of file
+// declaring struct 'Advertisement' prevents automatic synthesis"), so
+// Advertisement now conforms directly at its declaration in OverlayModels.swift.
 extension AdvertisementMediaType: Codable {}
-extension Advertisement: Codable {}
 
 /// Port of `RoomAssetAdapter.kt` — mirrors `AssetStoragePort`'s three
 /// methods. Backed by a single JSON file (an array of `Advertisement`) in

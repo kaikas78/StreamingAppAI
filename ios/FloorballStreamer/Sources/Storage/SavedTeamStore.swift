@@ -1,6 +1,12 @@
 import Foundation
 
-extension SavedTeam: Codable {}
+// SavedTeam (a struct, declared in Domain/StreamingDomainModels.swift) now
+// conforms to Codable directly at its declaration rather than via an
+// extension here -- Swift only auto-synthesizes a struct's
+// encode(to:)/init(from:) when the conformance is declared in the same
+// file as the struct itself (see the 2026-09-25 CI run this fixes:
+// "extension outside of file declaring struct 'SavedTeam' prevents
+// automatic synthesis"), and this file is a different one.
 
 /// Port of Android's `SavedTeamDao` (Room). Backed by a single JSON file
 /// (an array of `SavedTeam`) in the app's Documents directory, same

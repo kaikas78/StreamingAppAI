@@ -105,7 +105,7 @@ enum AdvertisementMediaType: String, Equatable {
     case pdfPage = "PDF_PAGE"
 }
 
-struct Advertisement: Equatable {
+struct Advertisement: Equatable, Codable {
     let id: String
     let name: String
     /// Local file path (Android's `content://` URI has no iOS equivalent —

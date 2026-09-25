@@ -400,4 +400,13 @@ extension HaishinKitSession: IOStreamDelegate {
 
     func stream(_ stream: some IOStream, willChangeReadyState state: IOStream.ReadyState) {}
     func stream(_ stream: some IOStream, didChangeReadyState state: IOStream.ReadyState) {}
+
+    // Confirmed real via the 2026-09-25 CI compile error itself (the first
+    // two methods above weren't flagged, but the protocol also requires
+    // these two -- Xcode's error gave their exact signatures). Not wired to
+    // a callback: a capture-session interruption (e.g. a phone call) isn't
+    // handled specially by this app yet, same no-op treatment as
+    // willChangeReadyState/didChangeReadyState above.
+    func stream(_ stream: some IOStream, sessionWasInterrupted session: AVCaptureSession, reason: AVCaptureSession.InterruptionReason?) {}
+    func stream(_ stream: some IOStream, sessionInterruptionEnded session: AVCaptureSession) {}
 }
