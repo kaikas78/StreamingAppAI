@@ -1,7 +1,7 @@
 # Feature: iOS Support
 
 ## Overview
-- **Status:** Phase 0 Done (domain extraction to KMP, build-verified 2026-09-24); Phases 1-5 not started
+- **Status:** Phase 0 Done (domain extraction to KMP, build-verified 2026-09-24); Phase 1 In Progress (native camera/encoder/RTMP spike drafted, unbuilt — see its own spec); Phase 2 In Progress (overlay compositor drafted, unbuilt, re-scoped to HaishinKit's Screen system — see its own spec); Phase 3 In Progress (storage + networking, all Track A Swift code drafted 2026-09-24, unbuilt — re-scoped away from an immediate Ktor/:shared rewrite — see its own spec); Phases 4-5 not started
 - **Created:** 2026-09-24
 - **Affected Subsystems:** Domain layer (now `shared/`), Camera capture (`infrastructure/camera/`), Encoding (`infrastructure/encoder/`), RTMP streaming (`infrastructure/streaming/`), Overlay compositing (`infrastructure/overlay/`), Local storage (`infrastructure/storage/`), Presentation/UI (`presentation/`), DI wiring (`infrastructure/di/`)
 
@@ -51,16 +51,33 @@ rather than one big-bang rewrite:
   HaishinKit (or equivalent) for RTMP publish. USB/UVC external-camera
   support (`UsbUvcCameraAdapter.kt`) is out of scope for v1 — iOS has no
   practical equivalent.
-- **Phase 2: overlay compositor in Metal (or Core Animation).** Mirrors
-  `OpenGlOverlayAdapter.kt` + the scoreboard/goal/penalty/ad renderers.
-- **Phase 3: storage + networking.** Torneopal + YouTube API clients move
-  into `:shared` (`commonMain`) via Ktor, replacing Retrofit/OkHttp, so both
-  platforms share one implementation. Local config/secrets move to
-  Keychain; cached assets (ads, logos) to a plain file store or Core Data.
+- **Phase 2: overlay compositor.** See `specs/features/ios-phase2-overlay-compositor.md`
+  (Draft, 2026-09-24) — re-scoped from a bespoke Metal compositor to
+  HaishinKit's own `Screen`/`ScreenObject` system, discovered while
+  resolving Phase 1's AC1.1. Mirrors `OpenGlOverlayAdapter.kt` + the
+  scoreboard/goal/penalty/ad renderers.
+- **Phase 3: storage + networking.** See
+  `specs/features/ios-phase3-storage-networking.md` (In Progress, Track A
+  drafted 2026-09-24, unbuilt) — re-scoped, same Track A/B split as Phases
+  1-2: Track A is standalone Swift clients (URLSession-based Torneopal/
+  YouTube clients, Keychain for secrets, UserDefaults for settings, a JSON
+  file for ads); moving Torneopal/YouTube clients into `:shared` via Ktor
+  (the original one-line plan here) is deferred to a separate Track B
+  spec, since it means rewriting working, tested Android networking code.
+  That spec also flags a real `java.time.LocalDate` KMP-incompatibility
+  already sitting in `GameDataPort.kt` (shared/commonMain) that must be
+  fixed before Track B can add iOS targets at all — still unapplied,
+  awaiting Kari's go-ahead.
 - **Phase 4: SwiftUI operator UI.** Not a port of `StreamingScreen.kt` —
   a fresh SwiftUI implementation of the same use cases (game selection,
   live streaming controls, overlay settings, advertisement management).
-- **Phase 5: device testing, TestFlight, App Store submission.**
+  See `specs/features/ios-phase4-swiftui-operator-ui.md` — Track A
+  complete, unbuilt/unverified, 2026-09-24.
+- **Phase 5: device testing, TestFlight, App Store submission.** See
+  `specs/features/ios-phase5-device-testing-testflight-appstore.md` — a
+  process/checklist spec, not code; not started, blocked on a physical
+  device and Apple Developer Program access, neither available in this
+  session.
 
 This spec covers Phase 0 in full (acceptance criteria below) and phases
 1-5 at a planning level of detail — each should get its own spec before

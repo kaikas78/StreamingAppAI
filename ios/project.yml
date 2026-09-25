@@ -1,0 +1,109 @@
+# XcodeGen project spec — run `xcodegen generate` in this directory (ios/)
+# to produce FloorballStreamer.xcodeproj. Install xcodegen once via
+# `brew install xcodegen` if you don't have it.
+#
+# This is Phase 1 Track A (see ../specs/features/ios-phase1-camera-encoder-rtmp.md):
+# a standalone spike proving camera -> H.264/AAC encode -> RTMP publish
+# works on a real iPhone. It is NOT yet wired to the shared KMP domain
+# module (:shared only targets Android today) — that's Track B, a later
+# spec.
+name: FloorballStreamer
+options:
+  bundleIdPrefix: com.example.salibandystreamingapp
+  # Bumped 15.0 -> 16.0 for Phase 4 (specs/features/ios-phase4-swiftui-operator-ui.md):
+  # the operator UI uses NavigationStack/navigationDestination, PhotosPicker,
+  # Form section footers, and TextField(axis:), all iOS 16+ SwiftUI APIs.
+  # Phases 1-3 had no UI complex enough to need anything past iOS 15.
+  deploymentTarget:
+    iOS: "16.0"
+configs:
+  Debug: debug
+  Release: release
+packages:
+  # Pinned exactly (not `from:`) since 1.9.9 is the version Xcode actually
+  # resolved and RTMPPublisher.swift/CameraPreviewView.swift were written
+  # against — see Package.resolved and the AC1.1 decision in
+  # ../specs/features/ios-phase1-camera-encoder-rtmp.md. Bump deliberately,
+  # not by accident via a loose `from:` constraint: the 2.x line requires
+  # Xcode 26 / Swift 6 and has a materially different (async) API.
+  HaishinKit:
+    url: https://github.com/HaishinKit/HaishinKit.swift
+    exact: "1.9.9"
+targets:
+  FloorballStreamer:
+    type: application
+    platform: iOS
+    sources:
+      - path: FloorballStreamer/Sources
+    dependencies:
+      - package: HaishinKit
+    info:
+      path: Generated/Info.plist
+      properties:
+        UILaunchScreen: {}
+        NSCameraUsageDescription: "FloorballStreamer needs camera access to broadcast the game."
+        NSMicrophoneUsageDescription: "FloorballStreamer needs microphone access to broadcast game audio."
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        # Registers the custom URL scheme ASWebAuthenticationSession redirects
+        # back to after Google OAuth2 sign-in completes (YouTubeOAuthClient's
+        # redirectScheme). Matches PRODUCT_BUNDLE_IDENTIFIER below — see
+        # ../specs/features/ios-phase3-storage-networking.md AC3.x.
+        CFBundleURLTypes:
+          - CFBundleURLSchemes:
+              - com.example.salibandystreamingapp.ios
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.salibandystreamingapp.ios
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    # Added alongside .github/workflows/ios-ci.yml (2026-09-25): XcodeGen's
+    # per-target `scheme:` convenience auto-generates a shared, checked-in
+    # .xcscheme that bundles FloorballStreamerTests into the Test action --
+    # without this, `xcodegen generate` produces no scheme at all, and
+    # `xcodebuild -scheme FloorballStreamer test` has nothing to run against
+    # in CI (or locally from the command line rather than via Xcode's UI,
+    # which auto-creates a throwaway scheme on open that never gets shared).
+    scheme:
+      testTargets:
+        - FloorballStreamerTests
+      gatherCoverageData: true
+
+  # New for Phase 4's TDD pass (specs/features/ios-phase4-swiftui-operator-ui.md's
+  # Testing Strategy table names these tests explicitly as mandatory before
+  # AC4.9 is considered met). No test target existed before this phase since
+  # nothing in Phases 1-3 had a pure-logic seam worth unit testing this way
+  # (HaishinKit/Torneopal/YouTube code there is thin, mostly-direct API
+  # wrapping) — `RTMPPublisher`'s `HaishinKitSessionProtocol` seam (Phase 1)
+  # and this phase's new `TorneopalClientProtocol` seam (Torneopal/TorneopalClient.swift)
+  # are what make StreamingViewModel/RTMPPublisher testable at all.
+  #
+  # STILL UNRUN: this session has no Xcode/xcodebuild, so `xcodebuild test`
+  # has never executed against this target — same standing caveat as every
+  # line of app code in this project. See StreamingViewModelClockTests.swift
+  # and StreamingViewModelGoalBannerTests.swift's header comments for a
+  # breakdown of what's a straightforward assertion vs. what depends on the
+  # same unverified HaishinKit/Torneopal assumptions the app code itself
+  # carries — and for a real bug (goal-pause auto-resume on a bare period
+  # change) this TDD pass caught and fixed in StreamingViewModel.swift.
+  FloorballStreamerTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: FloorballStreamerTests
+    dependencies:
+      - target: FloorballStreamer
+      # FakeHaishinKitSession.swift (a HaishinKitSessionProtocol fake used by
+      # RTMPPublisherTests) does `import HaishinKit` for the `RTMPStream?`
+      # type on its `stream` property, so the test target needs the package
+      # directly -- it isn't re-exported transitively via the app target.
+      - package: HaishinKit
+    settings:
+      base:
+        SWIFT_VERSION: "5.0"
+        IPHONEOS_DEPLOYMENT_TARGET: "16.0"

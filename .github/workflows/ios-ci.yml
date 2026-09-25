@@ -1,0 +1,99 @@
+# iOS build + unit-test CI, added 2026-09-25 specifically to give the iOS
+# Phase 1-4 work (see specs/features/ios-*.md) a real compiler and real
+# XCTest runner for the first time -- this project has no macOS/Xcode
+# available in Kari's Claude session itself, only GitHub's macOS runners.
+#
+# What this DOES verify: that ios/ actually compiles, and that the four
+# fakes-backed unit tests written for Phase 4's TDD pass (RTMPPublisherTests,
+# AdvertisementsViewModelTests, StreamingViewModelClockTests,
+# StreamingViewModelGoalBannerTests -- see that spec's Testing Strategy
+# table) pass on a plain iOS Simulator. None of them touch real camera
+# hardware, a real network, or a real Torneopal/YouTube account, so a
+# Simulator is sufficient for all of them.
+#
+# What this does NOT verify: anything requiring a physical iPhone --
+# AC2.1's screen-compositing, AC4.7/4.8's real RTMP delivery and
+# preview-reuse, live Torneopal/YouTube round-trips, or the manual E2E
+# scenarios in Phase 4's spec. Those still need Phase 5's device-testing
+# checklist (specs/features/ios-phase5-device-testing-testflight-appstore.md).
+name: iOS Build & Test
+
+"on":
+  push:
+    branches: [master]
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios-ci.yml"
+  pull_request:
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios-ci.yml"
+  workflow_dispatch: {}
+
+jobs:
+  build-and-test:
+    name: Build & unit test (Simulator only, no physical device)
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode & Swift versions
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project (FloorballStreamer.xcodeproj)
+        run: xcodegen generate
+
+      - name: Resolve Swift package dependencies (HaishinKit 1.9.9, pinned)
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project FloorballStreamer.xcodeproj \
+            -scheme FloorballStreamer
+
+      # Picks whatever iPhone Simulator the runner's current Xcode ships
+      # with rather than hardcoding a device name (e.g. "iPhone 15") that
+      # may not exist on a runner image built well after this workflow was
+      # written -- this repo has no way to keep a hardcoded name current.
+      - name: Pick an available iPhone Simulator
+        id: sim
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json, sys; data = json.load(sys.stdin); print(next((d['udid'] for r, ds in data['devices'].items() if 'iOS' in r for d in ds if d.get('isAvailable') and d['name'].startswith('iPhone')), ''))")
+          if [ -z "$UDID" ]; then
+            echo "::error::No available iPhone Simulator found on this runner." >&2
+            xcrun simctl list devices available
+            exit 1
+          fi
+          echo "Using Simulator UDID: $UDID"
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+
+      - name: Build (FloorballStreamer + FloorballStreamerTests)
+        run: |
+          set -o pipefail
+          xcodebuild build-for-testing \
+            -project FloorballStreamer.xcodeproj \
+            -scheme FloorballStreamer \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}"
+
+      - name: Run unit tests
+        run: |
+          set -o pipefail
+          xcodebuild test-without-building \
+            -project FloorballStreamer.xcodeproj \
+            -scheme FloorballStreamer \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -resultBundlePath TestResults.xcresult
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcresult-bundle
+          path: ios/TestResults.xcresult
