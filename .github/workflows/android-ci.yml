@@ -1,0 +1,91 @@
+# Android build + unit-test CI, added 2026-09-25 as the Android-side
+# counterpart to .github/workflows/ios-ci.yml. Unlike the iOS side, this
+# code already builds and runs locally in Android Studio -- this workflow
+# exists to catch regressions automatically on every push/PR rather than
+# to compile something for the first time.
+#
+# Covers: Gradle lint + unit tests for both modules (:app's own tests, and
+# :shared's KMP-Android-target tests covering the domain use cases that
+# the iOS Swift code in ios/ was ported from test-case-for-test-case) plus
+# a debug APK build. Does NOT run app/src/androidTest's one instrumented
+# test -- that needs a real device or emulator (e.g. via
+# reactivecircus/android-emulator-runner), which is slower and more
+# flake-prone than this unit-test/lint/build pass; add it separately if
+# that instrumented coverage becomes worth the CI time.
+name: Android Build & Test
+
+"on":
+  push:
+    branches: [master]
+    paths:
+      - "app/**"
+      - "shared/**"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - "gradle/**"
+      - "gradle.properties"
+      - "gradlew"
+      - ".github/workflows/android-ci.yml"
+  pull_request:
+    paths:
+      - "app/**"
+      - "shared/**"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - "gradle/**"
+      - "gradle.properties"
+      - "gradlew"
+      - ".github/workflows/android-ci.yml"
+  workflow_dispatch: {}
+
+jobs:
+  build-and-test:
+    name: Lint, unit test, and build (:app, :shared)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      # AGP 8.13.2 / Gradle 9.3.1 (see gradle/wrapper/gradle-wrapper.properties)
+      # require a modern JDK to RUN Gradle itself -- separate from the
+      # project's own Java 11 compile target (app/build.gradle.kts'
+      # compileOptions), which is unaffected by this.
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Lint (:app, :shared)
+        run: ./gradlew lintDebug
+
+      - name: Unit tests (:app, :shared)
+        run: ./gradlew testDebugUnitTest
+
+      - name: Assemble debug APK
+        run: ./gradlew :app:assembleDebug
+
+      - name: Upload lint & test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-reports
+          path: |
+            app/build/reports/lint-results-debug.html
+            app/build/reports/tests/testDebugUnitTest
+            shared/build/reports/lint-results-debug.html
+            shared/build/reports/tests/testDebugUnitTest
+          if-no-files-found: ignore
+
+      - name: Upload debug APK
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: app-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
