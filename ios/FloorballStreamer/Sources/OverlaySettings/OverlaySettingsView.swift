@@ -18,12 +18,21 @@ struct OverlaySettingsView: View {
                     get: { viewModel.autoReplayOnGoalEnabled },
                     set: { viewModel.setAutoReplayOnGoalEnabled($0) }
                 ))
+                Stepper("Replay length: \(viewModel.replayDurationSeconds)s", value: Binding(
+                    get: { viewModel.replayDurationSeconds },
+                    set: { viewModel.setReplayDurationSeconds($0) }
+                ), in: 5...20)
             } header: {
                 Text("Instant Replay")
             } footer: {
-                // See ios-phase4 spec's Proposed Change #5 — replay itself
-                // is not yet functional in this build.
-                Text("Instant replay is not yet implemented on iOS — see the Phase 4 spec's Track B notes.")
+                // Real Track B implementation — see
+                // specs/features/ios-phase4-swiftui-operator-ui.md's Track B
+                // section for the confidence/risk caveats (never compiled
+                // or run; raw-frame buffering is more memory-hungry than
+                // Android's, so this ring buffer hard-caps at 12s
+                // regardless of the value set here — see
+                // ReplayBuffer.swift's header).
+                Text("Replay footage is captured continuously while the camera is on. Clips longer than about 12 seconds may be trimmed — this build buffers more memory per second of replay than the Android app does.")
             }
 
             Section {

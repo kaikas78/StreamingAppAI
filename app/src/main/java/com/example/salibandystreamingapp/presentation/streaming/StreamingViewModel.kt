@@ -228,6 +228,21 @@ class StreamingViewModel @Inject constructor(
     @Volatile private var isReplayingFlag = false
 
     /**
+     * Set to true when the operator presses the replay button again while a
+     * replay (single clip, or an in-progress "play all"/"play period" queue)
+     * is already playing, asking to stop it and return to live right away
+     * instead of waiting for the rest of the clip/queue to play out — e.g.
+     * play resumes sooner than expected during what was meant to be an
+     * intermission reel. Checked once per packet in
+     * [playPacketsLiveInternal]'s send loop (so a stop lands within about
+     * one video frame) and once per clip in [playReplayQueue] (so a queue
+     * doesn't start its next clip after this). Reset to false at the start
+     * of every fresh [playPacketsLive]/[playSavedReplay]/[playReplayQueue]
+     * call, so a stale request never affects the next replay.
+     */
+    @Volatile private var stopReplayRequested = false
+
+    /**
      * The (unshifted) encoder timestamp of the most recent VIDEO packet actually
      * published to the RTMP stream. Used as the anchor point for shifting a
      * replay clip's timestamps so it continues the live timeline seamlessly —
@@ -1009,6 +1024,7 @@ class StreamingViewModel @Inject constructor(
             replayJob?.cancel()
             replayJob = null
             isReplayingFlag = false
+            stopReplayRequested = false
             replayBuffer.clear()
             audioEncoderPort.stop()
             overlayRendererPort.release()
@@ -1020,6 +1036,7 @@ class StreamingViewModel @Inject constructor(
                     streamStatus       = StreamStatus.Idle,
                     session            = null,
                     isReplaying        = false,
+                    replayJobActive    = false,
                     clockRunning       = false,
                     pendingScoreIsHome = null,
                 )
@@ -1655,6 +1672,37 @@ class StreamingViewModel @Inject constructor(
             .sortedBy { it.number }
 
     /**
+     * Bound to the main replay button: starts a fresh instant replay, or —
+     * while a replay (single clip, or an in-progress "play all"/"play
+     * period" queue) is already playing — stops it and returns to live
+     * instead. The same toggle-on-second-tap pattern the ⚽ button uses for
+     * its scorer/assist poll (see [toggleGoalDetailPoll]).
+     */
+    fun onReplayButtonPressed() {
+        if (_uiState.value.replayJobActive) {
+            stopReplayAndReturnToLive()
+        } else {
+            triggerReplay()
+        }
+    }
+
+    /**
+     * Stops any in-progress replay — a single instant or saved replay, or an
+     * in-progress "play all"/"play period" queue — and hands control back to
+     * the live feed as soon as possible, without waiting for the current
+     * clip or the rest of the queue to finish.
+     *
+     * Meant for pressing the replay button again mid-playback: e.g. play on
+     * the field resumes sooner than expected during what was meant to be an
+     * intermission reel, and there simply isn't time left to show the rest.
+     * A no-op if nothing is currently replaying.
+     */
+    fun stopReplayAndReturnToLive() {
+        if (!_uiState.value.replayJobActive) return
+        stopReplayRequested = true
+    }
+
+    /**
      * Trigger an instant replay. Takes a snapshot of the last [replayDurationSeconds]
      * from the ring buffer, gates live publishing, and resends the buffered packets
      * with timestamps shifted to continue from the last live frame — so YouTube
@@ -1697,15 +1745,21 @@ class StreamingViewModel @Inject constructor(
         if (_uiState.value.streamStatus !is StreamStatus.Live) return
 
         replayJob?.cancel()
+        stopReplayRequested = false
+        _uiState.update { it.copy(replayJobActive = true) }
         replayJob = viewModelScope.launch {
-            val videoPackets = replayStoragePort.loadReplayPackets(replay).getOrNull()
-            if (videoPackets.isNullOrEmpty()) {
-                _uiState.update { it.copy(errorMessage = "Could not load saved replay \"${replay.label}\".") }
-                return@launch
+            try {
+                val videoPackets = replayStoragePort.loadReplayPackets(replay).getOrNull()
+                if (videoPackets.isNullOrEmpty()) {
+                    _uiState.update { it.copy(errorMessage = "Could not load saved replay \"${replay.label}\".") }
+                    return@launch
+                }
+                // The file on disk already IS exactly the captured clip — no further
+                // trimming needed, so cap far beyond its real length.
+                playPacketsLiveInternal(videoPackets, capUs = Long.MAX_VALUE)
+            } finally {
+                _uiState.update { it.copy(replayJobActive = false) }
             }
-            // The file on disk already IS exactly the captured clip — no further
-            // trimming needed, so cap far beyond its real length.
-            playPacketsLiveInternal(videoPackets, capUs = Long.MAX_VALUE)
         }
     }
 
@@ -1750,15 +1804,25 @@ class StreamingViewModel @Inject constructor(
         if (queue.isEmpty()) return
 
         replayJob?.cancel()
+        stopReplayRequested = false
+        _uiState.update { it.copy(replayJobActive = true) }
         replayJob = viewModelScope.launch {
-            for (replay in queue) {
-                if (_uiState.value.streamStatus !is StreamStatus.Live) break
-                val videoPackets = replayStoragePort.loadReplayPackets(replay).getOrNull()
-                if (videoPackets.isNullOrEmpty()) {
-                    _uiState.update { it.copy(errorMessage = "Skipped \"${replay.label}\" — could not load it.") }
-                    continue
+            try {
+                for (replay in queue) {
+                    // Checked before starting each clip so a stop pressed during
+                    // the brief post-clip badge delay (see playPacketsLiveInternal)
+                    // still keeps the rest of the queue from playing.
+                    if (stopReplayRequested) break
+                    if (_uiState.value.streamStatus !is StreamStatus.Live) break
+                    val videoPackets = replayStoragePort.loadReplayPackets(replay).getOrNull()
+                    if (videoPackets.isNullOrEmpty()) {
+                        _uiState.update { it.copy(errorMessage = "Skipped \"${replay.label}\" — could not load it.") }
+                        continue
+                    }
+                    playPacketsLiveInternal(videoPackets, capUs = Long.MAX_VALUE)
                 }
-                playPacketsLiveInternal(videoPackets, capUs = Long.MAX_VALUE)
+            } finally {
+                _uiState.update { it.copy(replayJobActive = false) }
             }
         }
     }
@@ -1766,8 +1830,14 @@ class StreamingViewModel @Inject constructor(
     /** Cancels any in-flight replay and starts [playPacketsLiveInternal] for [videoPackets]. */
     private fun playPacketsLive(videoPackets: List<EncodedPacket>, capUs: Long) {
         replayJob?.cancel()
+        stopReplayRequested = false
+        _uiState.update { it.copy(replayJobActive = true) }
         replayJob = viewModelScope.launch {
-            playPacketsLiveInternal(videoPackets, capUs)
+            try {
+                playPacketsLiveInternal(videoPackets, capUs)
+            } finally {
+                _uiState.update { it.copy(replayJobActive = false) }
+            }
         }
     }
 
@@ -1816,6 +1886,11 @@ class StreamingViewModel @Inject constructor(
         for (packet in videoPackets) {
             val packetOffsetUs = packet.timestampUs - firstVideoUs
             if (packetOffsetUs > capUs) break        // hard duration cap
+            // Operator pressed the replay button again to stop and return to
+            // live — see stopReplayRequested's doc comment. Checked before
+            // this packet's own wait/publish so a stop lands within about
+            // one video frame of being pressed.
+            if (stopReplayRequested) break
 
             val targetMs  = packetOffsetUs / 1_000L
             val elapsedMs = System.currentTimeMillis() - replayStartMs
@@ -1852,8 +1927,9 @@ class StreamingViewModel @Inject constructor(
         isReplayingFlag = false
         _uiState.update { it.copy(isReplaying = false, replayProgress = 0f) }
         // Keep the badge visible briefly in the live stream so viewers can
-        // see when replay ends (~2 s is enough to read it).
-        delay(2000)
+        // see when replay ends (~2 s is enough to read it) — skipped when the
+        // operator explicitly asked to stop and get back to live right away.
+        if (!stopReplayRequested) delay(2000)
         overlayRendererPort.updateReplayIndicator(false)
     }
 

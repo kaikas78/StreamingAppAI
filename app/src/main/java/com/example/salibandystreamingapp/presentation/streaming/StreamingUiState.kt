@@ -150,6 +150,16 @@ data class StreamingUiState(
     val clockOperatorPaused: Boolean = false,
     // ── Instant Replay ────────────────────────────────────────────────────
     val isReplaying: Boolean = false,
+    /**
+     * True from the moment any replay is requested — a single instant or
+     * saved replay, or an in-progress "play all"/"play period" queue — until
+     * it finishes or is stopped early. Unlike [isReplaying] (true only while
+     * packets for the *current* clip are actively being sent), this stays
+     * true through the brief gap between clips in a queue too, so the
+     * replay button can offer "stop and return to live" for the whole run,
+     * not just whichever clip happens to be in flight right now.
+     */
+    val replayJobActive: Boolean = false,
     val replayProgress: Float = 0f,
     val replayDurationSeconds: Int = 10,
     /** Replays auto-saved to their own file this session, most recent first. */

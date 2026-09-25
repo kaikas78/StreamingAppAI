@@ -57,6 +57,10 @@ enum HaishinKitTrack {
 
 final class RTMPPublisher: StreamPublishing {
     var connectionStatus: ((StreamConnectionStatus) -> Void)?
+    /// Forwarded from whichever session is currently active — see
+    /// `wireCallbacks` below. Instant Replay (Track B) is the only
+    /// consumer today (`StreamingCoordinator` sets this once).
+    var onVideoFrameCaptured: ((CMSampleBuffer) -> Void)?
 
     private let makeSession: () -> HaishinKitSessionProtocol
     private var activeSession: HaishinKitSessionProtocol?
@@ -157,6 +161,32 @@ final class RTMPPublisher: StreamPublishing {
             guard let self = self, generation == self.activeGeneration else { return }
             self.connectionStatus?(.stopped)
         }
+        session.onVideoFrameCaptured = { [weak self] sampleBuffer in
+            guard let self = self, generation == self.activeGeneration else { return }
+            self.onVideoFrameCaptured?(sampleBuffer)
+        }
+    }
+
+    // MARK: - Instant Replay (Track B)
+
+    /// Detaches the live camera on whichever session is currently active —
+    /// no-op if nothing is attached (e.g. replay somehow triggered before
+    /// `startPreview`/`startAndConnect`).
+    func pauseCameraForReplay() {
+        activeSession?.pauseCameraForReplay()
+    }
+
+    /// Re-attaches the camera that was active before `pauseCameraForReplay()`.
+    func resumeCameraAfterReplay() {
+        activeSession?.resumeCameraAfterReplay()
+    }
+
+    /// Re-publishes a buffered/saved frame through the active session's
+    /// stream. No-op (silently drops the frame) if no session is active —
+    /// mirrors this file's existing pattern of no-op-ing rather than
+    /// crashing when called before a session exists.
+    func publishReplayFrame(_ sampleBuffer: CMSampleBuffer) {
+        activeSession?.publishReplayFrame(sampleBuffer)
     }
 }
 
@@ -166,6 +196,9 @@ protocol HaishinKitSessionProtocol: AnyObject {
     var onConnectionSuccess: (() -> Void)? { get set }
     var onConnectionFailed: ((String) -> Void)? { get set }
     var onDisconnect: (() -> Void)? { get set }
+    /// See `StreamPublishing.onVideoFrameCaptured`'s doc comment — this is
+    /// the per-session source `RTMPPublisher.wireCallbacks` forwards from.
+    var onVideoFrameCaptured: ((CMSampleBuffer) -> Void)? { get set }
     /// `nil` for a fake used in tests; the real `RTMPStream` for
     /// `CameraPreviewView` to attach to otherwise.
     var stream: RTMPStream? { get }
@@ -178,6 +211,9 @@ protocol HaishinKitSessionProtocol: AnyObject {
     func switchCamera(to source: CameraSource)
     func setZoomFactor(_ factor: CGFloat)
     func setMuted(_ muted: Bool)
+    func pauseCameraForReplay()
+    func resumeCameraAfterReplay()
+    func publishReplayFrame(_ sampleBuffer: CMSampleBuffer)
 }
 
 /// Real HaishinKit 1.9.9 integration. See this file's header for the
@@ -187,6 +223,7 @@ final class HaishinKitSession: NSObject, HaishinKitSessionProtocol {
     var onConnectionSuccess: (() -> Void)?
     var onConnectionFailed: ((String) -> Void)?
     var onDisconnect: (() -> Void)?
+    var onVideoFrameCaptured: ((CMSampleBuffer) -> Void)?
 
     private let connection = RTMPConnection()
     private(set) lazy var rtmpStream = RTMPStream(connection: connection)
@@ -260,6 +297,39 @@ final class HaishinKitSession: NSObject, HaishinKitSessionProtocol {
         rtmpStream.audioMixerSettings.isMuted = muted
     }
 
+    /// `device: nil` is a CONFIRMED valid call — `attachCamera`'s `device`
+    /// parameter is `Optional<AVCaptureDevice>` in the real 1.9.9 signature
+    /// (same signature already used by `attachCapture`/`switchCamera`
+    /// above), and detaching the camera this way is how `IOStreamDelegate`'s
+    /// `stream(_:track:didInput:)` callback (this file's bottom extension)
+    /// stops firing for new live frames — the actual "gate" that keeps a
+    /// live frame from racing a replay frame through the encoder.
+    /// `currentCameraDevice` itself is left untouched so
+    /// `resumeCameraAfterReplay()` knows what to reattach.
+    func pauseCameraForReplay() {
+        rtmpStream.attachCamera(nil, track: HaishinKitTrack.camera)
+    }
+
+    /// Reattaches `currentCameraDevice` — the exact call `switchCamera(to:)`
+    /// already makes, so this resumes live capture/encode/publish exactly
+    /// as an ordinary camera switch would (including whatever GOP/keyframe
+    /// behavior HaishinKit's encoder applies on a fresh `attachCamera` —
+    /// no separate manual keyframe request is needed here, unlike
+    /// Android's `videoEncoderPort.requestKeyFrame()` +
+    /// `streamPublisherPort.armKeyFrameGate()` pair).
+    func resumeCameraAfterReplay() {
+        rtmpStream.attachCamera(currentCameraDevice, track: HaishinKitTrack.camera)
+    }
+
+    /// CONFIRMED real API — `IOStream.append(_:track:)` (`RTMPStream`
+    /// inherits it from `IOStream`) — see this file's header note on the
+    /// ReplayKit broadcast-extension example that confirms `append` re-
+    /// encodes and publishes a manually-supplied sample exactly as it
+    /// would a live one.
+    func publishReplayFrame(_ sampleBuffer: CMSampleBuffer) {
+        rtmpStream.append(sampleBuffer, track: HaishinKitTrack.camera)
+    }
+
     /// `.external` (USB/UVC) is explicitly out of scope for iOS v1 per
     /// ios-support.md's Phase 1 notes — falls back to the back camera
     /// rather than silently doing nothing. Phase 4's Settings UI only ever
@@ -316,7 +386,9 @@ final class HaishinKitSession: NSObject, HaishinKitSessionProtocol {
 /// protocol" will show the exact expected signatures).
 extension HaishinKitSession: IOStreamDelegate {
     func stream(_ stream: some IOStream, track: UInt8, didInput audio: AVAudioBuffer, when: AVAudioTime) {}
-    func stream(_ stream: some IOStream, track: UInt8, didInput video: CMSampleBuffer) {}
+    func stream(_ stream: some IOStream, track: UInt8, didInput video: CMSampleBuffer) {
+        onVideoFrameCaptured?(video)
+    }
 
     func stream(_ stream: some IOStream, videoErrorOccurred error: IOVideoUnitError) {
         onConnectionFailed?("Camera error: \(error)")

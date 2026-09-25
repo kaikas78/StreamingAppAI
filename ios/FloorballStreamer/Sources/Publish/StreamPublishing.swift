@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import CoreMedia
 
 /// Mirrors `StreamPublisherPort` (shared/.../domain/port/outbound/StreamPublisherPort.kt)
 /// in *intent* — but the shape had to change from Android's after the AC1.1
@@ -56,6 +57,43 @@ protocol StreamPublishing: AnyObject {
     /// mic-mute behavior (gating the track outright makes YouTube flag a
     /// dead audio track).
     func setMuted(_ muted: Bool)
+
+    // MARK: - Instant Replay (Track B — see ios-phase4-swiftui-operator-ui.md's
+    // Proposed Change #5, and ReplayBuffer.swift's header for the raw-frame
+    // capture design this depends on)
+
+    /// Fires once per raw, pre-encode video frame captured from the live
+    /// camera — CONFIRMED real, version-matched hook
+    /// (`IOStreamDelegate.stream(_:track:didInput:)`, fetched 2026-09-25
+    /// from docs.haishinkit.com/swift/1.9.2/Protocols/IOStreamDelegate.html).
+    /// `StreamingCoordinator` forwards every call straight into a
+    /// `ReplayBuffer`; this protocol only needs to expose the raw frame,
+    /// not buffer it itself.
+    var onVideoFrameCaptured: ((CMSampleBuffer) -> Void)? { get set }
+
+    /// Detaches the live camera (`attachCamera(nil, track:)` — CONFIRMED
+    /// `device` is `Optional` in the real 1.9.2 signature) so no further
+    /// live frames are captured/encoded/published while a replay plays.
+    /// Audio is deliberately left attached and untouched — mirrors
+    /// Android's `triggerReplay()`, which never gates live mic audio.
+    func pauseCameraForReplay()
+
+    /// Re-attaches whichever camera was active before `pauseCameraForReplay()`
+    /// — the exact same `attachCamera(device, track:)` call camera-switching
+    /// already uses, so live capture/encode/publish resumes exactly as it
+    /// would after an ordinary camera switch. No separate "force a
+    /// keyframe" step is needed here (unlike Android): HaishinKit's own
+    /// encoder handles GOP structure internally on every `attachCamera` call.
+    func resumeCameraAfterReplay()
+
+    /// Re-publishes a previously-buffered/saved `CMSampleBuffer` through the
+    /// live stream's own encode/publish pipeline — CONFIRMED real API
+    /// (`IOStream.append(_:track:)`, same doc site, `Classes/IOStream.html`;
+    /// this is the exact mechanism HaishinKit's own ReplayKit broadcast
+    /// example uses to feed frames that never came from a live capture
+    /// device). Callers must retime the buffer's presentation timestamp
+    /// first (see `ReplayFrameRetiming`) so it continues the live timeline.
+    func publishReplayFrame(_ sampleBuffer: CMSampleBuffer)
 }
 
 /// Mirrors `StreamStatus` (shared/.../domain/model/StreamSession.kt).

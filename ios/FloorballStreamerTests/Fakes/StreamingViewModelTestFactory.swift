@@ -26,12 +26,23 @@ enum StreamingViewModelTestFactory {
         )
     }
 
+    /// `makeSession`/`replayStore` default to the exact closure/fake this
+    /// factory always used before Instant Replay (Track B) existed — every
+    /// pre-existing call site is unaffected. A replay test passes its own
+    /// `makeSession: { session }` (a FIXED instance, not a fresh one per
+    /// call — deliberately different from the default, so the test can
+    /// assert on that one session's `pauseCameraForReplayCallCount`/etc.
+    /// afterwards) and its own `FakeReplayStore()` so it can configure
+    /// `saveReplayResult`/`loadReplayFramesResults` before triggering a
+    /// replay and inspect call counts after.
     static func makeViewModel(
         configStore: FakeConfigurationStore,
         torneopalClient: FakeTorneopalClient,
-        adTempDirectory: URL
+        adTempDirectory: URL,
+        makeSession: @escaping () -> HaishinKitSessionProtocol = { FakeHaishinKitSession() },
+        replayStore: ReplayStoring = FakeReplayStore()
     ) -> StreamingViewModel {
-        let coordinator = StreamingCoordinator(publisher: RTMPPublisher(makeSession: { FakeHaishinKitSession() }))
+        let coordinator = StreamingCoordinator(publisher: RTMPPublisher(makeSession: makeSession))
         let adsViewModel = AdvertisementsViewModel(store: AdvertisementStore(directory: adTempDirectory))
         return StreamingViewModel(
             game: makeGame(),
@@ -39,7 +50,8 @@ enum StreamingViewModelTestFactory {
             torneopalClient: torneopalClient,
             configStore: configStore,
             dataApiClient: YouTubeDataApiClient(),
-            adsViewModel: adsViewModel
+            adsViewModel: adsViewModel,
+            replayStore: replayStore
         )
     }
 }

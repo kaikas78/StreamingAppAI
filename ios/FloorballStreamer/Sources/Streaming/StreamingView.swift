@@ -109,6 +109,12 @@ struct StreamingView: View {
             Text(viewModel.errorMessage ?? "")
         }
         .onDisappear { viewModel.onDisappear() }
+        .sheet(isPresented: Binding(
+            get: { viewModel.savedReplaysExpanded },
+            set: { isPresented in if !isPresented { viewModel.toggleSavedReplaysPanel() } }
+        )) {
+            SavedReplaysPanelView(viewModel: viewModel)
+        }
     }
 
     // MARK: - Top bar
@@ -194,6 +200,7 @@ struct StreamingView: View {
             }
             cameraSwitchButton
             replayButton
+            savedReplaysButton
             penaltyButton
             goalButton
         }
@@ -233,17 +240,37 @@ struct StreamingView: View {
         }
     }
 
-    /// Track B placeholder — see ios-phase4-swiftui-operator-ui.md's
-    /// Proposed Change #5. The button exists (disabled) so the layout is
-    /// complete; Track B wires it up without a layout redesign.
+    /// Real Track B implementation. Tapping while idle starts a fresh
+    /// instant replay of the last `replayDurationSeconds`; tapping again
+    /// while one (or a saved-replay queue) is playing stops it and cuts
+    /// back to live immediately — mirrors Android's identical
+    /// `onReplayButtonPressed` toggle and `enabled = isLive` condition
+    /// (StreamingScreen.kt's `ReplayButton`).
     private var replayButton: some View {
-        Button {} label: {
-            Image(systemName: "arrow.uturn.backward.circle")
+        Button {
+            viewModel.onReplayButtonPressed()
+        } label: {
+            Image(systemName: viewModel.replayJobActive ? "stop.circle.fill" : "arrow.uturn.backward.circle")
                 .foregroundColor(.white)
                 .font(.title3)
         }
-        .disabled(!viewModel.isReplayAvailable)
-        .opacity(viewModel.isReplayAvailable ? 1 : 0.35)
+        .disabled(viewModel.status != .live)
+        .opacity(viewModel.status == .live ? 1 : 0.35)
+    }
+
+    /// Long-press to open the Saved Replays panel — a lighter-weight
+    /// affordance than Android's separate persistent panel/button, but
+    /// functionally equivalent: browse, play, or delete a saved clip, or
+    /// play every clip (optionally just one period's) back-to-back.
+    private var savedReplaysButton: some View {
+        Button {
+            viewModel.toggleSavedReplaysPanel()
+        } label: {
+            Image(systemName: "list.bullet.rectangle")
+                .foregroundColor(.white)
+                .font(.title3)
+        }
+        .disabled(viewModel.savedReplays.isEmpty && !viewModel.savedReplaysExpanded)
     }
 
     private var penaltyButton: some View {
@@ -314,6 +341,69 @@ struct StreamingView: View {
         case .live: return "LIVE"
         case .stopped: return "Stopped"
         case .error(let message): return "Error: \(message)"
+        }
+    }
+}
+
+/// Browse/play/delete saved instant replays — deliberately simpler than
+/// Android's equivalent panel (no period-grouping headers, just a flat
+/// most-recent-first list with a "play all" action), while covering the
+/// same functional surface: play one clip, play every saved clip back to
+/// back, or delete one. Presented as a sheet from `StreamingView`'s
+/// floating "list" button.
+private struct SavedReplaysPanelView: View {
+    @ObservedObject var viewModel: StreamingViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if !viewModel.savedReplays.isEmpty {
+                    Section {
+                        Button("Play all (\(viewModel.savedReplays.count))") {
+                            viewModel.playAllSavedReplays()
+                            dismiss()
+                        }
+                        .disabled(viewModel.status != .live)
+                    }
+                }
+
+                Section {
+                    if viewModel.savedReplays.isEmpty {
+                        Text("No replays saved yet this stream.")
+                            .foregroundColor(.secondary)
+                    } else {
+                        ForEach(viewModel.savedReplays) { replay in
+                            Button {
+                                viewModel.playSavedReplay(replay)
+                                dismiss()
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(replay.label)
+                                    Text(replay.periodNumber.map { "Period \($0) · \(replay.durationMs / 1000)s" } ?? "\(replay.durationMs / 1000)s")
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                            .disabled(viewModel.status != .live)
+                        }
+                        .onDelete { offsets in
+                            for index in offsets {
+                                viewModel.deleteSavedReplay(viewModel.savedReplays[index])
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Saved Replays")
+                }
+            }
+            .navigationTitle("Saved Replays")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
         }
     }
 }

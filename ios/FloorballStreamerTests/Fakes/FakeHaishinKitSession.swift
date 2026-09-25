@@ -1,4 +1,5 @@
 import Foundation
+import CoreMedia
 import HaishinKit
 @testable import FloorballStreamer
 
@@ -19,6 +20,7 @@ final class FakeHaishinKitSession: HaishinKitSessionProtocol {
     var onConnectionSuccess: (() -> Void)?
     var onConnectionFailed: ((String) -> Void)?
     var onDisconnect: (() -> Void)?
+    var onVideoFrameCaptured: ((CMSampleBuffer) -> Void)?
 
     /// Always nil — matches this protocol's own doc comment ("`nil` for a
     /// fake used in tests").
@@ -57,4 +59,20 @@ final class FakeHaishinKitSession: HaishinKitSessionProtocol {
     }
 
     func setMuted(_ muted: Bool) {}
+
+    private(set) var pauseCameraForReplayCallCount = 0
+    private(set) var resumeCameraAfterReplayCallCount = 0
+    private(set) var publishedReplayFrames: [CMSampleBuffer] = []
+
+    func pauseCameraForReplay() {
+        pauseCameraForReplayCallCount += 1
+    }
+
+    func resumeCameraAfterReplay() {
+        resumeCameraAfterReplayCallCount += 1
+    }
+
+    func publishReplayFrame(_ sampleBuffer: CMSampleBuffer) {
+        publishedReplayFrames.append(sampleBuffer)
+    }
 }

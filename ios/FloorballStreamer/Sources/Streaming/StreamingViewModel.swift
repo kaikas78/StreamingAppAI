@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import CoreMedia
 
 /// The operator console's state machine — mirrors `StreamingViewModel.kt`'s
 /// behavior (not its Compose/Android-specific plumbing). This is the
@@ -116,13 +117,24 @@ final class StreamingViewModel: ObservableObject {
     @Published private(set) var homeRoster: [Player] = []
     @Published private(set) var awayRoster: [Player] = []
 
-    // MARK: - Instant Replay (Track B — see ios-phase4 spec's Proposed Change #5)
+    // MARK: - Instant Replay (Track B — real implementation. See
+    // specs/features/ios-phase4-swiftui-operator-ui.md's Track B section,
+    // and ReplayBuffer.swift/ReplayFrameRetiming.swift/ReplayStore.swift's
+    // headers for the confidence/risk caveats this whole feature rests on.
+    // Never compiled or run against a real camera/encoder.)
 
-    /// Always false in Track A. The button/UI exists (see
-    /// `StreamingGoalPenaltyViews.swift`'s neighbor, the main
-    /// `StreamingView.swift`) so the screen layout is complete and Track B
-    /// is additive, not a redesign.
-    let isReplayAvailable = false
+    @Published private(set) var isReplaying = false
+    @Published private(set) var replayProgress: Float = 0
+    /// True while a replay (a single clip, or an in-progress "play all"/
+    /// "play period" queue) is running — distinct from `isReplaying`
+    /// itself so a multi-clip queue reads as "busy" for the whole queue,
+    /// not just the individual clip currently on screen. Mirrors
+    /// `StreamingUiState.replayJobActive` on Android exactly, including
+    /// its role as the replay button's toggle condition
+    /// (`onReplayButtonPressed` below).
+    @Published private(set) var replayJobActive = false
+    @Published private(set) var savedReplays: [SavedReplay] = []
+    @Published var savedReplaysExpanded = false
 
     // MARK: - Private
 
@@ -139,6 +151,29 @@ final class StreamingViewModel: ObservableObject {
     private var goLiveTask: Task<Void, Never>?
     private var goalPollTask: Task<Void, Never>?
     private var adRotationTask: Task<Void, Never>?
+    private var replayTask: Task<Void, Never>?
+
+    /// Raw-frame ring buffer fed by every `coordinator.onVideoFrameCaptured`
+    /// call (wired in `init` below) — see its own header for the
+    /// architectural difference from Android's encoded-packet buffer.
+    private let replayBuffer = ReplayBuffer()
+    private let replayStore: ReplayStoring
+
+    /// Set when the operator presses the replay button again while a
+    /// replay is already showing — checked once per frame in
+    /// `playFramesLiveInternal`'s publish loop (so a stop lands within
+    /// about one video frame) and once per clip in `playReplayQueue` (so a
+    /// queue stops between clips too). Reset at the start of every fresh
+    /// `triggerReplay`/`playSavedReplay`/`playReplayQueue` call. Mirrors
+    /// `stopReplayRequested` in StreamingViewModel.kt — that one is
+    /// `@Volatile` because Kotlin coroutines legitimately check it from a
+    /// different dispatcher than the one that sets it; this class is
+    /// `@MainActor`-isolated and every read/write of this property happens
+    /// from `@MainActor` code (unlike `ReplayBuffer.isPaused`, which is
+    /// deliberately read from a non-main-actor capture callback — see that
+    /// property's own comment), so a plain `Bool` is safe here without an
+    /// equivalent caveat.
+    private var stopReplayRequested = false
 
     // Constants mirrored from StreamingViewModel.kt.
     private static let reconnectInitialDelayMs: UInt64 = 3_000
@@ -148,14 +183,25 @@ final class StreamingViewModel: ObservableObject {
     private static let liveTransitionMaxAttempts = 6
     private static let adRotationCheckIntervalMs: UInt64 = 1_000
     private static let rtmpIngestUrl = "rtmp://a.rtmp.youtube.com/live2"
+    /// One frame at 30fps, in microseconds — mirrors StreamingViewModel.kt's
+    /// `ONE_FRAME_US` local constant in `playPacketsLiveInternal`.
+    private static let oneFrameUs: Int64 = 33_333
 
-    init(game: Game, coordinator: StreamingCoordinator, torneopalClient: TorneopalClientProtocol, configStore: ConfigurationStore, dataApiClient: YouTubeDataApiClient, adsViewModel: AdvertisementsViewModel) {
+    /// `replayStore` defaults to a real `ReplayStore()` (writing to the
+    /// app's Documents directory) so every existing call site
+    /// (`StreamingView.swift`'s `StreamingViewModel(...)` construction)
+    /// needs no edit — mirrors this initializer's existing
+    /// `StreamingCoordinator`-is-always-passed-explicitly-but-others-
+    /// aren't asymmetry; tests inject a fake instead (see
+    /// `StreamingViewModelTestFactory`).
+    init(game: Game, coordinator: StreamingCoordinator, torneopalClient: TorneopalClientProtocol, configStore: ConfigurationStore, dataApiClient: YouTubeDataApiClient, adsViewModel: AdvertisementsViewModel, replayStore: ReplayStoring = ReplayStore()) {
         self.game = game
         self.coordinator = coordinator
         self.torneopalClient = torneopalClient
         self.configStore = configStore
         self.dataApiClient = dataApiClient
         self.adsViewModel = adsViewModel
+        self.replayStore = replayStore
 
         maxRoundTimeSeconds = configStore.maxRoundTimeMinutes() * 60
         roundDisplayVisible = configStore.isRoundDisplayVisible()
@@ -179,6 +225,22 @@ final class StreamingViewModel: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] ads in self?.availableAds = ads }
             .store(in: &cancellables)
+
+        // Fresh game — any replays saved by a previous game (or a previous
+        // run of the app, since ReplayStore's default persists to the real
+        // Documents directory like AdvertisementStore) shouldn't linger in
+        // this one's Saved Replays panel. Mirrors StreamingViewModel.kt's
+        // identical comment in its own setGame flow.
+        replayStore.clearAll()
+        // Feeds every raw captured video frame into the ring buffer — see
+        // ReplayBuffer.swift's header for why this taps RAW frames rather
+        // than encoded packets. Wired here (rather than left for
+        // `startStream()`) so buffering starts as soon as the always-on
+        // preview does, matching Android's buffer, which likewise fills
+        // continuously once capture begins, live or not.
+        coordinator.onVideoFrameCaptured = { [weak self] sampleBuffer in
+            self?.replayBuffer.add(sampleBuffer)
+        }
 
         loadRostersFromCsv()
         coordinator.startPreview()
@@ -218,6 +280,18 @@ final class StreamingViewModel: ObservableObject {
         connectionTimeoutTask?.cancel()
         scoreSyncTask?.cancel()
         stopClock()
+        // Instant Replay cleanup — mirrors StreamingViewModel.kt's
+        // stopStream() cleanup block exactly (cancel job, reset flags,
+        // clear the buffer so stale frames from this session never bleed
+        // into the next one).
+        replayTask?.cancel()
+        replayTask = nil
+        stopReplayRequested = false
+        replayBuffer.setPaused(false)
+        replayBuffer.clear()
+        isReplaying = false
+        replayProgress = 0
+        replayJobActive = false
         coordinator.stopStream()
         coordinator.startPreview() // resume idle preview, matching Android's "camera preview restarts" behavior
     }
@@ -392,6 +466,15 @@ final class StreamingViewModel: ObservableObject {
             goalPollActive = false
             return
         }
+
+        // Same "a goal just happened" operator intent as the normal goal
+        // tracker, so trigger the instant replay the same way it does.
+        // Mirrors StreamingViewModel.kt's identical comment/behavior at
+        // this exact call site.
+        if configStore.isAutoReplayOnGoalEnabled() {
+            triggerReplay()
+        }
+
         guard let teamId = configStore.torneopalTeamId(), !teamId.isEmpty else { return }
         goalPollActive = true
         let baselineHome = currentScore.homeGoals
@@ -537,6 +620,16 @@ final class StreamingViewModel: ObservableObject {
         clockPausedForGoal = true
         stopClock()
         goalTrackerExpanded = true
+
+        // Auto-start an instant replay the moment the goal panel opens, if
+        // the operator has enabled it in Overlay Settings. Re-read the
+        // setting fresh on every open (rather than caching it) so a change
+        // made mid-game takes effect immediately. Mirrors
+        // StreamingViewModel.kt's identical comment/behavior at this exact
+        // call site.
+        if configStore.isAutoReplayOnGoalEnabled() {
+            triggerReplay()
+        }
     }
 
     func startManualGoalEntry(isHome: Bool) {
@@ -768,4 +861,296 @@ final class StreamingViewModel: ObservableObject {
             return Player(number: number, name: String(parts[1]).trimmingCharacters(in: .whitespaces))
         }
     }
+
+    // MARK: - Instant Replay (Track B — real implementation)
+    //
+    // Structurally mirrors StreamingViewModel.kt's replay section
+    // (onReplayButtonPressed through saveReplayToFile) with the mechanism
+    // swapped for HaishinKit's raw-frame/detach-camera model — see
+    // ReplayBuffer.swift's ARCHITECTURAL DIFFERENCE note for why. Never
+    // compiled or run.
+
+    /// Read fresh from `configStore` on every access — same pattern as
+    /// `isTorneopalEnabled` above.
+    var replayDurationSeconds: Int { configStore.replayDurationSeconds() }
+
+    /// Bound to the main replay button: starts a fresh instant replay, or —
+    /// while a replay (single clip, or an in-progress "play all"/"play
+    /// period" queue) is already playing — stops it and returns to live
+    /// instead. Mirrors `onReplayButtonPressed` in StreamingViewModel.kt.
+    func onReplayButtonPressed() {
+        if replayJobActive {
+            stopReplayAndReturnToLive()
+        } else {
+            triggerReplay()
+        }
+    }
+
+    /// Stops any in-progress replay and hands control back to the live
+    /// feed as soon as possible, without waiting for the current clip or
+    /// the rest of a queue to finish. No-op if nothing is currently
+    /// replaying. Mirrors `stopReplayAndReturnToLive` in
+    /// StreamingViewModel.kt.
+    func stopReplayAndReturnToLive() {
+        guard replayJobActive else { return }
+        stopReplayRequested = true
+    }
+
+    /// Takes a snapshot of the last `replayDurationSeconds` from the ring
+    /// buffer, detaches the live camera, and republishes the buffered
+    /// frames with timestamps shifted to continue the live timeline. Live
+    /// frames keep accumulating in the buffer during playback (buffering
+    /// only pauses once the camera itself is actually detached, inside
+    /// `playFramesLiveInternal`), so another replay can be triggered
+    /// immediately after this one finishes. The captured clip is also
+    /// muxed into its own file in the background (`saveReplayToFile`) so
+    /// it can be shown again later via `playSavedReplay`. Mirrors
+    /// `triggerReplay` in StreamingViewModel.kt.
+    func triggerReplay() {
+        guard !isReplaying else { return }
+        guard status == .live else { return }
+
+        let durationSeconds = replayDurationSeconds
+        let frames = replayBuffer.snapshot(durationSeconds: durationSeconds)
+        guard !frames.isEmpty else {
+            errorMessage = "Not enough footage buffered yet — wait a few more seconds."
+            return
+        }
+
+        saveReplayToFile(frames)
+        runReplayTask(frames: frames, capUs: Int64(durationSeconds) * 1_000_000)
+    }
+
+    /// Plays a clip previously written by `saveReplayToFile` back into the
+    /// live stream, through the exact same gating/handoff sequence
+    /// `triggerReplay` uses for a fresh buffer snapshot — only the frame
+    /// source differs. Meant to be called from the Saved Replays panel,
+    /// typically during an intermission. Mirrors `playSavedReplay` in
+    /// StreamingViewModel.kt.
+    func playSavedReplay(_ replay: SavedReplay) {
+        guard !isReplaying else { return }
+        guard status == .live else { return }
+
+        replayTask?.cancel()
+        stopReplayRequested = false
+        replayJobActive = true
+        replayTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.replayJobActive = false }
+            let result = await self.replayStore.loadReplayFrames(replay)
+            guard case .success(let sampleBuffers) = result, !sampleBuffers.isEmpty else {
+                self.errorMessage = "Could not load saved replay \"\(replay.label)\"."
+                return
+            }
+            // The file on disk already IS exactly the captured clip — no
+            // further trimming needed, so cap far beyond its real length.
+            await self.playFramesLiveInternal(Self.asReplayFrames(sampleBuffers), capUs: .max)
+        }
+    }
+
+    /// Plays every saved replay into the live stream back-to-back, oldest
+    /// first — e.g. to fill an intermission with the game's highlights in
+    /// order. Mirrors `playAllSavedReplays` in StreamingViewModel.kt.
+    func playAllSavedReplays() {
+        guard !isReplaying else { return }
+        guard status == .live else { return }
+        playReplayQueue(savedReplays.sorted { $0.createdAt < $1.createdAt })
+    }
+
+    /// Same as `playAllSavedReplays`, but limited to clips captured during
+    /// `periodNumber`. Clips with no known period are never included.
+    /// Mirrors `playAllSavedReplaysForPeriod` in StreamingViewModel.kt.
+    func playAllSavedReplaysForPeriod(_ periodNumber: Int) {
+        guard !isReplaying else { return }
+        guard status == .live else { return }
+        let queue = savedReplays
+            .filter { $0.periodNumber == periodNumber }
+            .sorted { $0.createdAt < $1.createdAt }
+        playReplayQueue(queue)
+    }
+
+    /// Deletes a saved replay's file and removes it from the Saved Replays
+    /// list. Leaves the list untouched on failure. Mirrors
+    /// `deleteSavedReplay` in StreamingViewModel.kt.
+    func deleteSavedReplay(_ replay: SavedReplay) {
+        if case .success = replayStore.deleteReplay(replay) {
+            savedReplays.removeAll { $0.id == replay.id }
+        }
+    }
+
+    /// Shows/hides the Saved Replays panel. Mirrors `toggleSavedReplaysPanel`
+    /// in StreamingViewModel.kt.
+    func toggleSavedReplaysPanel() {
+        savedReplaysExpanded.toggle()
+    }
+
+    /// Shared queue-runner for `playAllSavedReplays` and
+    /// `playAllSavedReplaysForPeriod`. Stops early if the stream drops
+    /// mid-sequence, and skips (rather than aborts the whole run for) any
+    /// individual clip that fails to load. Mirrors `playReplayQueue` in
+    /// StreamingViewModel.kt.
+    private func playReplayQueue(_ queue: [SavedReplay]) {
+        guard !queue.isEmpty else { return }
+
+        replayTask?.cancel()
+        stopReplayRequested = false
+        replayJobActive = true
+        replayTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.replayJobActive = false }
+            for replay in queue {
+                // Checked before starting each clip so a stop pressed
+                // during the brief post-clip badge delay (see
+                // playFramesLiveInternal) still keeps the rest of the
+                // queue from playing.
+                if self.stopReplayRequested { break }
+                guard self.status == .live else { break }
+                let result = await self.replayStore.loadReplayFrames(replay)
+                guard case .success(let sampleBuffers) = result, !sampleBuffers.isEmpty else {
+                    self.errorMessage = "Skipped \"\(replay.label)\" — could not load it."
+                    continue
+                }
+                await self.playFramesLiveInternal(Self.asReplayFrames(sampleBuffers), capUs: .max)
+            }
+        }
+    }
+
+    /// Cancels any in-flight replay and starts `playFramesLiveInternal` for
+    /// `frames`. Mirrors `playPacketsLive` in StreamingViewModel.kt.
+    private func runReplayTask(frames: [ReplayBuffer.Frame], capUs: Int64) {
+        replayTask?.cancel()
+        stopReplayRequested = false
+        replayJobActive = true
+        replayTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.replayJobActive = false }
+            await self.playFramesLiveInternal(frames, capUs: capUs)
+        }
+    }
+
+    /// Core replay playback loop, shared by `triggerReplay` (a fresh
+    /// buffer snapshot) and `playSavedReplay`/`playReplayQueue` (frames
+    /// loaded back from a saved file). Mirrors `playPacketsLiveInternal`
+    /// in StreamingViewModel.kt structurally; the mechanism is swapped for
+    /// HaishinKit's model — there is no separate "gate the live forwarder,
+    /// but still publish replay packets through the same publisher" step:
+    /// `coordinator.pauseCameraForReplay()` IS the gate, and
+    /// `coordinator.publishReplayFrame` IS the replay publish, both going
+    /// through the exact same `IOStream` pipeline live capture would have
+    /// used.
+    private func playFramesLiveInternal(_ frames: [ReplayBuffer.Frame], capUs: Int64) async {
+        guard let first = frames.first, let last = frames.last else { return }
+
+        let firstUs = first.presentationTimeUs
+        let lastUs = last.presentationTimeUs
+        let clipDurationUs = max(lastUs - firstUs, 1)
+        // Anchor on the ring buffer's own last-known LIVE timestamp (kept
+        // fresh by every `onVideoFrameCaptured` call up to this instant) —
+        // NOT this clip's own `lastUs` — so a saved-replay clip's
+        // far-in-the-past timestamps still land just after "now" on the
+        // live timeline. Mirrors `lastLiveVideoTimestampUs`'s role in
+        // StreamingViewModel.kt's identical comment.
+        let anchorUs = replayBuffer.lastPresentationTimeUs ?? firstUs
+        let videoOffsetUs = anchorUs - firstUs + Self.oneFrameUs
+
+        // Show the REPLAY badge in the live feed BEFORE gating the camera,
+        // so it actually reaches YouTube on a few real live frames first —
+        // mirrors playPacketsLiveInternal's identical ordering/reasoning.
+        coordinator.updateReplayIndicator(true)
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        guard !Task.isCancelled else {
+            coordinator.updateReplayIndicator(false)
+            return
+        }
+
+        // Gate live video — immediately followed by the first replay frame.
+        replayBuffer.setPaused(true)
+        coordinator.pauseCameraForReplay()
+        isReplaying = true
+        replayProgress = 0
+
+        let replayStartNs = DispatchTime.now().uptimeNanoseconds
+        for frame in frames {
+            if Task.isCancelled { break }
+            let offsetUs = frame.presentationTimeUs - firstUs
+            if offsetUs > capUs { break } // hard duration cap
+            // Operator pressed the replay button again to stop and return
+            // to live — checked before this frame's own wait/publish so a
+            // stop lands within about one video frame of being pressed.
+            if stopReplayRequested { break }
+
+            let targetNs = offsetUs * 1_000
+            let elapsedNs = Int64(DispatchTime.now().uptimeNanoseconds - replayStartNs)
+            let waitNs = targetNs - elapsedNs
+            if waitNs > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(waitNs))
+                if Task.isCancelled { break }
+            }
+
+            if let shifted = ReplayFrameRetiming.shifted(frame.sampleBuffer, byMicroseconds: videoOffsetUs) {
+                coordinator.publishReplayFrame(shifted)
+            }
+
+            replayProgress = min(max(Float(offsetUs) / Float(clipDurationUs), 0), 1)
+        }
+
+        // Handoff back to live: reattaching the camera resumes live
+        // capture/encode/publish through the exact same call
+        // `switchCamera` already uses — see
+        // `RTMPPublisher.resumeCameraAfterReplay`'s doc comment for why no
+        // separate manual keyframe-request step is needed here, unlike
+        // Android's `videoEncoderPort.requestKeyFrame()` +
+        // `streamPublisherPort.armKeyFrameGate()` pair.
+        coordinator.resumeCameraAfterReplay()
+        replayBuffer.setPaused(false)
+        isReplaying = false
+        replayProgress = 0
+        // Keep the badge visible briefly so viewers can see when replay
+        // ends — skipped when the operator explicitly asked to stop and
+        // get back to live right away.
+        if !stopReplayRequested {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+        }
+        coordinator.updateReplayIndicator(false)
+    }
+
+    /// Muxes `frames` into their own MP4 file in the background — this
+    /// runs independently of `playFramesLiveInternal`, so it never delays
+    /// or blocks the live replay itself — and adds the result to
+    /// `savedReplays` so it shows up in the Saved Replays panel. Does
+    /// nothing visible if saving fails (e.g. disk full); the live replay
+    /// the operator actually asked for still played either way. Mirrors
+    /// `saveReplayToFile` in StreamingViewModel.kt.
+    private func saveReplayToFile(_ frames: [ReplayBuffer.Frame]) {
+        let sampleBuffers = frames.map(\.sampleBuffer)
+        let label = "Replay \(savedReplays.count + 1)"
+        // Tag the clip with the period (erä) it was captured in, so the
+        // Saved Replays panel can group clips by period — nil when the
+        // clock isn't currently in a numbered period. Mirrors Android's
+        // identical `(currentScore?.period as? Period.InProgress)?.number`
+        // tagging.
+        var periodNumber: Int?
+        if case .inProgress(let number) = currentScore.period {
+            periodNumber = number
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            let result = await self.replayStore.saveReplay(frames: sampleBuffers, label: label, periodNumber: periodNumber)
+            if case .success(let saved) = result {
+                self.savedReplays.insert(saved, at: 0)
+            }
+        }
+    }
+
+    /// `ReplayStore.loadReplayFrames` returns plain `CMSampleBuffer`s (a
+    /// saved clip's own metadata is enough to read it back; no separate
+    /// `ReplayBuffer.Frame` wrapper is persisted) — this re-derives each
+    /// buffer's presentation timestamp so `playFramesLiveInternal` can
+    /// treat a saved clip identically to a fresh ring-buffer snapshot.
+    private static func asReplayFrames(_ sampleBuffers: [CMSampleBuffer]) -> [ReplayBuffer.Frame] {
+        sampleBuffers.map { buffer in
+            ReplayBuffer.Frame(sampleBuffer: buffer, presentationTimeUs: ReplayFrameRetiming.presentationTimeMicroseconds(of: buffer))
+        }
+    }
+
 }

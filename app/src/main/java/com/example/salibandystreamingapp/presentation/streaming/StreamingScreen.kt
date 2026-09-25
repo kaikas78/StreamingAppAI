@@ -516,10 +516,11 @@ fun StreamingScreen(
             // mis-tap on Saved Replays, since it actually cuts live video to
             // a replay clip. ──────────────────────────────────────────────
             ReplayButton(
-                isLive      = uiState.streamStatus is StreamStatus.Live,
-                isReplaying = uiState.isReplaying,
-                progress    = uiState.replayProgress,
-                onClick     = viewModel::triggerReplay,
+                isLive          = uiState.streamStatus is StreamStatus.Live,
+                isReplaying     = uiState.isReplaying,
+                replayJobActive = uiState.replayJobActive,
+                progress        = uiState.replayProgress,
+                onClick         = viewModel::onReplayButtonPressed,
             )
             // ── Microphone mute toggle — placed right next to Settings so
             // it's always in the same, predictable spot in the top bar. ────
@@ -2764,12 +2765,17 @@ private fun CameraSourceOptionRow(
  *
  * - Hidden (greyed out) when the stream is not yet live.
  * - Shows a circular progress ring while a replay is playing back.
- * - Tapping while a replay is in progress is a no-op (debounced by [isReplaying]).
+ * - Toggle button: tapping while idle starts a fresh instant replay; tapping
+ *   again while [replayJobActive] — a single clip OR an in-progress "play
+ *   all"/"play period" queue, including the brief gaps between its clips —
+ *   stops it and returns to live immediately instead of waiting it out. See
+ *   [StreamingViewModel.onReplayButtonPressed].
  */
 @Composable
 private fun ReplayButton(
     isLive: Boolean,
     isReplaying: Boolean,
+    replayJobActive: Boolean,
     progress: Float,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -2778,7 +2784,7 @@ private fun ReplayButton(
         modifier = modifier.size(48.dp),
         contentAlignment = Alignment.Center
     ) {
-        // Circular progress ring visible during replay.
+        // Circular progress ring visible while THIS clip's packets are sending.
         if (isReplaying) {
             CircularProgressIndicator(
                 progress    = { progress },
@@ -2788,17 +2794,19 @@ private fun ReplayButton(
             )
         }
         IconButton(
+            // Stays enabled during replay/queue playback — that's what lets a
+            // second tap stop it and return to live rather than being a no-op.
             onClick  = onClick,
-            enabled  = isLive && !isReplaying,
+            enabled  = isLive,
             modifier = Modifier.size(40.dp)
         ) {
             Icon(
                 imageVector        = Icons.Default.Replay,
-                contentDescription = "Instant replay",
+                contentDescription = if (replayJobActive) "Stop replay and return to live" else "Instant replay",
                 tint               = when {
-                    isReplaying -> Color(0xFFFF9800)
-                    isLive      -> Color.White
-                    else        -> Color.White.copy(alpha = 0.3f)
+                    replayJobActive -> Color(0xFFFF9800)
+                    isLive          -> Color.White
+                    else            -> Color.White.copy(alpha = 0.3f)
                 },
                 modifier = Modifier.size(24.dp)
             )

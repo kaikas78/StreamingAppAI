@@ -12,6 +12,7 @@ final class OverlaySettingsViewModel: ObservableObject {
     @Published var adRotationEnabled: Bool
     @Published var adRotationIntervalSeconds: Int
     @Published var autoReplayOnGoalEnabled: Bool
+    @Published var replayDurationSeconds: Int
     @Published var eventPollIntervalSeconds: Int
     @Published var goalEventMatchMaxAttempts: Int
     @Published var goalEventMatchRetryDelaySeconds: Int
@@ -27,6 +28,7 @@ final class OverlaySettingsViewModel: ObservableObject {
         self.adRotationEnabled = config.advertisementsEnabled
         self.adRotationIntervalSeconds = config.adRotationIntervalSeconds
         self.autoReplayOnGoalEnabled = configStore.isAutoReplayOnGoalEnabled()
+        self.replayDurationSeconds = configStore.replayDurationSeconds()
         self.eventPollIntervalSeconds = configStore.eventPollIntervalSeconds()
         self.goalEventMatchMaxAttempts = configStore.goalEventMatchMaxAttempts()
         self.goalEventMatchRetryDelaySeconds = configStore.goalEventMatchRetryDelaySeconds()
@@ -53,6 +55,19 @@ final class OverlaySettingsViewModel: ObservableObject {
     func setAutoReplayOnGoalEnabled(_ enabled: Bool) {
         autoReplayOnGoalEnabled = enabled
         configStore.setAutoReplayOnGoalEnabled(enabled)
+    }
+
+    /// Clamped 5-20s, matching `ConfigurationStore.replayDurationSeconds`'s
+    /// documented range — though see ReplayBuffer.swift's header: iOS's own
+    /// ring buffer additionally hard-caps at `ReplayBuffer.maxDurationSeconds`
+    /// (12s) regardless of what's set here, because it buffers much more
+    /// memory-expensive raw frames than Android does. A value above 12
+    /// here is accepted (matches Android's own persisted range) but a
+    /// triggered replay will still only show up to 12s until that ring
+    /// buffer's cap is revisited.
+    func setReplayDurationSeconds(_ seconds: Int) {
+        replayDurationSeconds = seconds.clamped(to: 5...20)
+        configStore.saveReplayDurationSeconds(replayDurationSeconds)
     }
 
     /// Clamped 10-120s.

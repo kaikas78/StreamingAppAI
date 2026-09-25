@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import CoreMedia
 import HaishinKit
 
 /// Wires the (now HaishinKit-owned) capture+encode+publish pipeline for
@@ -56,7 +57,25 @@ final class StreamingCoordinator: ObservableObject {
                 self?.handleStreamChange()
             }
         }
+        // Instant Replay (Track B) — forwarded straight through rather than
+        // hopped onto the main queue like connectionStatus above: this
+        // fires once per captured video frame (~30/s), and `ReplayBuffer`'s
+        // `add(_:)` is itself thread-safe (see its own `DispatchQueue`),
+        // so there's no need to pay a main-queue hop on every frame just
+        // to feed the buffer. `onVideoFrameCaptured` (below) is `nil` until
+        // `StreamingViewModel` sets it, so frames are silently dropped
+        // before that, same as before this feature existed.
+        publisher.onVideoFrameCaptured = { [weak self] sampleBuffer in
+            self?.onVideoFrameCaptured?(sampleBuffer)
+        }
     }
+
+    /// Set by `StreamingViewModel` to `replayBuffer.add`. `Optional` (rather
+    /// than owning a `ReplayBuffer` here) keeps this class a thin pass-
+    /// through, matching its own header comment — buffering policy belongs
+    /// in the view model alongside `replayDurationSeconds`/the rest of the
+    /// replay state machine, not in this coordinator.
+    var onVideoFrameCaptured: ((CMSampleBuffer) -> Void)?
 
     /// Attaches camera/mic and starts local preview without connecting —
     /// call when the Streaming screen appears, before the operator taps
@@ -95,6 +114,20 @@ final class StreamingCoordinator: ObservableObject {
     func setMicMuted(_ muted: Bool) {
         micMuted = muted
         publisher.setMuted(muted)
+    }
+
+    // MARK: - Instant Replay (Track B)
+
+    func pauseCameraForReplay() {
+        publisher.pauseCameraForReplay()
+    }
+
+    func resumeCameraAfterReplay() {
+        publisher.resumeCameraAfterReplay()
+    }
+
+    func publishReplayFrame(_ sampleBuffer: CMSampleBuffer) {
+        publisher.publishReplayFrame(sampleBuffer)
     }
 
     // MARK: - Overlay forwarding (Phase 2)
