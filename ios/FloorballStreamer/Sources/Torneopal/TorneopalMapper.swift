@@ -16,15 +16,15 @@ enum TorneopalMapper {
     static func mapMatch(_ dto: MatchDto) -> Game {
         let scheduledStart = parseHelsinkiDateTime(date: dto.date, time: dto.time)
         return Game(
-            id: GameId(dto.matchId),
+            id: GameId(value: dto.matchId),
             homeTeam: Team(
-                id: TeamId(dto.teamAId),
+                id: TeamId(value: dto.teamAId),
                 name: dto.teamAName,
                 shortName: (dto.teamAAbbrevation?.isEmpty == false ? dto.teamAAbbrevation! : String(dto.teamAName.prefix(8)).uppercased()),
                 logoUri: dto.clubACrest
             ),
             awayTeam: Team(
-                id: TeamId(dto.teamBId),
+                id: TeamId(value: dto.teamBId),
                 name: dto.teamBName,
                 shortName: (dto.teamBAbbrevation?.isEmpty == false ? dto.teamBAbbrevation! : String(dto.teamBName.prefix(8)).uppercased()),
                 logoUri: dto.clubBCrest
