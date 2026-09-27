@@ -367,7 +367,14 @@ fun StreamingScreen(
                 onClick  = viewModel::togglePenaltyTracker,
                 modifier = Modifier.size(40.dp)
             ) {
-                Icon(Icons.Default.Warning, contentDescription = "Jaahy", tint = Color.White)
+                if (uiState.penaltyPollActive) {
+                    CircularProgressIndicator(
+                        modifier    = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Icon(Icons.Default.Warning, contentDescription = "Jaahy", tint = Color.White)
+                }
             }
         }
 

@@ -1,11 +1,13 @@
 package com.example.salibandystreamingapp.infrastructure.torneopal
 
+import com.example.salibandystreamingapp.domain.model.MatchTeamSide
 import com.example.salibandystreamingapp.domain.model.Period
 import com.example.salibandystreamingapp.domain.model.Player
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.MatchEventDto
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.RosterPlayerDto
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.TeamRosterDto
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -204,5 +206,88 @@ class TorneopalMapperTest {
 
         assertEquals(0, event.scorer.number)
         assertEquals(Period.NotStarted, event.period)
+    }
+
+    // ── Goal: scoring side ────────────────────────────────────────────────
+
+    @Test
+    fun `mapGoalEvent maps team A to HOME and team B to AWAY`() {
+        val home = TorneopalMapper.mapGoalEvent(MatchEventDto(team = "A", playerName = "X"), assist = null)
+        val away = TorneopalMapper.mapGoalEvent(MatchEventDto(team = "B", playerName = "Y"), assist = null)
+
+        assertEquals(MatchTeamSide.HOME, home.scoringTeam)
+        assertEquals(MatchTeamSide.AWAY, away.scoringTeam)
+    }
+
+    @Test
+    fun `mapGoalEvent leaves scoring side null for an unknown team value`() {
+        val event = TorneopalMapper.mapGoalEvent(MatchEventDto(team = "?", playerName = "X"), assist = null)
+
+        assertNull(event.scoringTeam)
+    }
+
+    @Test
+    fun `mapGoalEvent parses cumulative score and game time`() {
+        val goal = MatchEventDto(
+            playerName = "Halonen Silja", shirtNumber = "12",
+            time = "3:51", period = "2", scoreA = "2", scoreB = "1",
+        )
+
+        val event = TorneopalMapper.mapGoalEvent(goal, assist = null)
+
+        assertEquals(2, event.homeGoals)
+        assertEquals(1, event.awayGoals)
+        assertEquals(Period.InProgress(2), event.period)
+        assertEquals(3 * 60 + 51, event.gameTimeSeconds)
+    }
+
+    // ── Penalties ─────────────────────────────────────────────────────────
+
+    @Test
+    fun `isPenaltyEvent matches minute-coded penalty events`() {
+        assertTrue(TorneopalMapper.isPenaltyEvent(MatchEventDto(code = "2min")))
+        assertTrue(TorneopalMapper.isPenaltyEvent(MatchEventDto(code = "5min")))
+        assertTrue(TorneopalMapper.isPenaltyEvent(MatchEventDto(code = "10min")))
+    }
+
+    @Test
+    fun `isPenaltyEvent rejects goals, assists and events without a code`() {
+        assertFalse(TorneopalMapper.isPenaltyEvent(MatchEventDto(code = "maali")))
+        assertFalse(TorneopalMapper.isPenaltyEvent(MatchEventDto(code = "syotto")))
+        assertFalse(TorneopalMapper.isPenaltyEvent(MatchEventDto(code = null)))
+    }
+
+    @Test
+    fun `mapPenaltyEvent maps player, reason, side, period, time and event id`() {
+        val dto = MatchEventDto(
+            eventId = "777", code = "2min", team = "A",
+            playerName = "Hokkanen Oliver", shirtNumber = "6",
+            time = "12:05", period = "3",
+            codeFi = "2min (MRK)", descriptionText = "Mailarike",
+        )
+
+        val event = TorneopalMapper.mapPenaltyEvent(dto)
+
+        assertEquals(Player(6, "Hokkanen Oliver"), event.player)
+        assertEquals("2min (MRK)", event.reasonCode)
+        assertEquals("Mailarike", event.reasonText)
+        assertEquals(MatchTeamSide.HOME, event.penalizedTeam)
+        assertEquals(Period.InProgress(3), event.period)
+        assertEquals(12 * 60 + 5, event.gameTimeSeconds)
+        assertEquals("777", event.eventId)
+    }
+
+    @Test
+    fun `mapPenaltyEvent defaults missing fields to safe values`() {
+        val event = TorneopalMapper.mapPenaltyEvent(MatchEventDto(code = "2min"))
+
+        assertEquals(0, event.player.number)
+        assertEquals("", event.player.name)
+        assertEquals("", event.reasonCode)
+        assertEquals("", event.reasonText)
+        assertNull(event.penalizedTeam)
+        assertEquals(Period.NotStarted, event.period)
+        assertEquals(0, event.gameTimeSeconds)
+        assertEquals("", event.eventId)
     }
 }

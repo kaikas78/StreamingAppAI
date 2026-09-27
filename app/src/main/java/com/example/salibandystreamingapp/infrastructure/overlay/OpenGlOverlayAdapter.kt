@@ -136,12 +136,14 @@ class OpenGlOverlayAdapter @Inject constructor(
     // Renderer helpers
     private val scoreboardRenderer  = ScoreboardRenderer()
     private val goalBannerRenderer  = GoalBannerRenderer()
-    private val penaltyBannerRenderer = PenaltyBannerRenderer()
+    /** Re-created in [initialize] once the frame width is known — see penaltyBannerWidthFor. */
+    @Volatile private var penaltyBannerRenderer = PenaltyBannerRenderer()
 
     // ── OverlayRendererPort ───────────────────────────────────────────────
 
     override fun initialize(outputSurface: Surface, width: Int, height: Int, videoRotationDegrees: Int) {
         frameWidth  = width
+        penaltyBannerRenderer = PenaltyBannerRenderer(width = penaltyBannerWidthFor(width))
         frameHeight = height
         val latch = CountDownLatch(1)
         glHandler.post {
@@ -489,11 +491,14 @@ class OpenGlOverlayAdapter @Inject constructor(
             overlayRect(w, h, left = (w - 720) / 2, bottom = 30, quadW = 720, quadH = 110)
         )
 
-        // Penalty banner: 720 × 110 px, bottom-centre, stacked directly above
-        // the goal banner (goal banner top edge = 30 + 110 = 140, plus a
-        // 10 px gap = 150).
+        // Penalty banner: up to 1100 × 110 px (wider than the goal banner —
+        // its header carries team + penalty code + reason), bottom-centre,
+        // stacked directly above the goal banner (goal banner top edge =
+        // 30 + 110 = 140, plus a 10 px gap = 150). Width must match the
+        // renderer's bitmap width exactly, or the text gets stretched.
+        val penaltyW = penaltyBannerWidthFor(w)
         penaltyBannerVbo = uploadVbo(
-            overlayRect(w, h, left = (w - 720) / 2, bottom = 150, quadW = 720, quadH = 110)
+            overlayRect(w, h, left = (w - penaltyW) / 2, bottom = 150, quadW = penaltyW, quadH = 110)
         )
 
         // Replay badge: 220 × 60 px, upper-left corner with 20 px margin
@@ -638,6 +643,10 @@ class OpenGlOverlayAdapter @Inject constructor(
         GLES20.glDisableVertexAttribArray(texAttrib)
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
     }
+
+    /** Penalty banner width for a given frame width: the renderer default, never wider than the frame minus a 20 px margin each side. */
+    private fun penaltyBannerWidthFor(frameW: Int): Int =
+        minOf(PenaltyBannerRenderer.DEFAULT_WIDTH, frameW - 40).coerceAtLeast(320)
 
     private fun uploadVbo(data: FloatArray): Int {
         val buf = ByteBuffer

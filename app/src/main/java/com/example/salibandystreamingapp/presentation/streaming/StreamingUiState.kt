@@ -111,6 +111,8 @@ data class StreamingUiState(
      */
     val penaltyTeamShortName: String? = null,
     val penaltyBannerVisible: Boolean = false,
+    /** True while the bounded "wait for a new penalty" Torneopal poll started from the penalty button is running. */
+    val penaltyPollActive: Boolean = false,
     /** See ConfigurationPort.isPenaltyNotificationEnabled — gates only the automatic banner, never the manual penalty picker. */
     val penaltyNotificationEnabled: Boolean = true,
     // ── Game clock ────────────────────────────────────────────────────────

@@ -18,9 +18,16 @@ import com.example.salibandystreamingapp.domain.model.PenaltyEvent
  *   #6  Hokkanen Oliver
  */
 class PenaltyBannerRenderer(
-    private val width: Int  = 720,
+    val width: Int  = DEFAULT_WIDTH,
     private val height: Int = 110,
 ) {
+    companion object {
+        /** Wider than the goal banner — penalty headers carry team + code + reason. */
+        const val DEFAULT_WIDTH = 1100
+        private const val H_PADDING = 24f
+        private const val MIN_TEXT_SIZE = 18f
+    }
+
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(210, 0, 0, 0)
     }
@@ -47,6 +54,7 @@ class PenaltyBannerRenderer(
         val bm     = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bm)
         val cx     = width / 2f
+        val maxTextWidth = width - 2 * H_PADDING
 
         canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), 14f, 14f, bgPaint)
 
@@ -58,12 +66,33 @@ class PenaltyBannerRenderer(
         val title  = if (reason.isBlank()) header else "$header ($reason)"
 
         if (player.name.isNotBlank()) {
-            canvas.drawText(title, cx, 48f, titlePaint)
-            canvas.drawText("#${player.number}  ${player.name}", cx, 88f, playerPaint)
+            drawFitted(canvas, title, cx, 48f, titlePaint, 38f, maxTextWidth)
+            drawFitted(canvas, "#${player.number}  ${player.name}", cx, 88f, playerPaint, 30f, maxTextWidth)
         } else {
-            canvas.drawText(title, cx, height / 2f + titlePaint.textSize / 3f, titlePaint)
+            drawFitted(canvas, title, cx, height / 2f + 38f / 3f, titlePaint, 38f, maxTextWidth)
         }
 
         return bm
+    }
+
+    /**
+     * Draws [text] centred at [x], shrinking the font from [baseSize] until it
+     * fits [maxWidth] (down to [MIN_TEXT_SIZE]); anything still too long is
+     * ellipsized so nothing ever spills outside the banner.
+     */
+    private fun drawFitted(
+        canvas: Canvas, text: String, x: Float, y: Float,
+        paint: Paint, baseSize: Float, maxWidth: Float,
+    ) {
+        paint.textSize = baseSize
+        while (paint.measureText(text) > maxWidth && paint.textSize > MIN_TEXT_SIZE) {
+            paint.textSize -= 1f
+        }
+        var out = text
+        if (paint.measureText(out) > maxWidth) {
+            while (out.isNotEmpty() && paint.measureText("$out…") > maxWidth) out = out.dropLast(1)
+            out = "${out.trimEnd()}…"
+        }
+        canvas.drawText(out, x, y, paint)
     }
 }

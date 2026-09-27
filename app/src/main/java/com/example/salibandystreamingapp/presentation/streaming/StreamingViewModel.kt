@@ -139,12 +139,18 @@ class StreamingViewModel @Inject constructor(
     private var goalDismissJob: Job? = null
     private var penaltyDismissJob: Job? = null
     /**
-     * Torneopal event_id of the last penalty auto-detection has already
-     * shown a banner for (or, on the very first tick after setGame(),
-     * silently used as a baseline without showing anything — see
-     * checkForNewPenalty). Null means "not yet seeded for this game".
+     * Torneopal event_ids of every penalty already handled for the current
+     * game — either shown as a banner, or silently taken as the baseline
+     * (the penalty that already existed when tracking started, see
+     * [ensurePenaltyBaseline]). A penalty whose id is in here is never shown
+     * again, from auto-detection OR the penalty button — the same "once
+     * shown, never again" rule goals get for free from their score delta.
      */
-    private var lastAutoNotifiedPenaltyEventId: String? = null
+    private val handledPenaltyEventIds = mutableSetOf<String>()
+    /** True once [handledPenaltyEventIds] has been seeded for this game. */
+    private var penaltyBaselineSeeded = false
+    /** Bounded poll started from the penalty button — see [togglePenaltyDetailPoll]. */
+    private var penaltyPollJob: Job? = null
 
     /** Cancels itself when the RTMP connection succeeds or explicitly fails. */
     private var connectionTimeoutJob: Job? = null
@@ -384,7 +390,13 @@ class StreamingViewModel @Inject constructor(
             // and would actually still notify — the real risk is the
             // reverse: a leftover id that happens to collide) or, more
             // likely, just never establish a proper baseline for this game.
-            lastAutoNotifiedPenaltyEventId = null
+            penaltyPollJob?.cancel()
+            penaltyPollJob = null
+            handledPenaltyEventIds.clear()
+            penaltyBaselineSeeded = false
+            // Seed right away so a penalty the operator is waiting for with
+            // the button isn't mistaken for the pre-existing baseline.
+            if (torneopalEnabled) viewModelScope.launch { ensurePenaltyBaseline(resolvedGame) }
             _uiState.update {
                 it.copy(
                     game                    = resolvedGame,
@@ -700,13 +712,72 @@ class StreamingViewModel @Inject constructor(
      * latest penalty right away rather than waiting for the next poll tick.
      */
     fun fetchLastPenaltyAndShowBanner() {
+        togglePenaltyDetailPoll()
+    }
+
+    /**
+     * Torneopal-mode penalty button: starts (or, if already running, cancels)
+     * a bounded background poll that waits for a NEW penalty to appear in
+     * Torneopal's event log — one whose event_id hasn't already been shown
+     * or baselined ([handledPenaltyEventIds]). Mirrors [toggleGoalDetailPoll]:
+     * the operator taps the button when they see the penalty happen, which is
+     * usually before Torneopal has it, so showing "the last penalty" right
+     * away would just re-show the previous, already-announced one.
+     *
+     * Uses the same attempt count / interval as the goal detail poll
+     * (ConfigurationPort.getGoalPollMaxAttempts / getGoalPollIntervalSeconds).
+     */
+    private fun togglePenaltyDetailPoll() {
         val game = _uiState.value.game ?: return
-        viewModelScope.launch {
-            val penaltyResult = fetchLastPenaltyUseCase.execute(game.id)
-            val penalty = penaltyResult.getOrNull()
-            if (penalty != null) lastAutoNotifiedPenaltyEventId = penalty.eventId
-            showPenaltyBanner(penalty)
+
+        if (_uiState.value.penaltyPollActive) {
+            penaltyPollJob?.cancel()
+            penaltyPollJob = null
+            _uiState.update { it.copy(penaltyPollActive = false) }
+            return
         }
+
+        _uiState.update { it.copy(penaltyPollActive = true) }
+        penaltyPollJob = viewModelScope.launch {
+            try {
+                ensurePenaltyBaseline(game)
+                val intervalMs  = configurationPort.getGoalPollIntervalSeconds() * 1_000L
+                val maxAttempts = configurationPort.getGoalPollMaxAttempts()
+                repeat(maxAttempts) { attempt ->
+                    if (attempt > 0) delay(intervalMs)
+                    val penalty = fetchLastPenaltyUseCase.execute(game.id).getOrNull()
+                    if (penalty != null && markPenaltyHandledIfNew(penalty)) {
+                        showPenaltyBanner(penalty)
+                        return@launch
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(penaltyPollActive = false) }
+            }
+        }
+    }
+
+    /**
+     * Seeds [handledPenaltyEventIds] with whatever penalty Torneopal already
+     * reports as the latest one, WITHOUT showing it, the first time penalty
+     * tracking runs for this game. Idempotent after the first success.
+     */
+    private suspend fun ensurePenaltyBaseline(game: Game) {
+        if (penaltyBaselineSeeded) return
+        val result = fetchLastPenaltyUseCase.execute(game.id)
+        if (result.isFailure) return   // retry seeding on the next call
+        result.getOrNull()?.eventId?.takeIf { it.isNotBlank() }?.let { handledPenaltyEventIds += it }
+        penaltyBaselineSeeded = true
+    }
+
+    /**
+     * Returns true (and records it) only for a penalty that has never been
+     * shown or baselined for this game. Penalties with no event_id can't be
+     * told apart from each other, so they're never auto-shown.
+     */
+    private fun markPenaltyHandledIfNew(penalty: PenaltyEvent): Boolean {
+        if (penalty.eventId.isBlank()) return false
+        return handledPenaltyEventIds.add(penalty.eventId)
     }
 
     fun dismissPenaltyBanner() {
@@ -721,11 +792,12 @@ class StreamingViewModel @Inject constructor(
      * where it differs:
      *
      * - Torneopal enabled: Torneopal itself is the source of truth for who
-     *   was penalized, so this does an on-demand pull ([fetchLastPenaltyAndShowBanner])
-     *   rather than opening the manual picker. Automatic detection also runs
-     *   independently on every poll tick (see [checkForNewPenalty]), so this
-     *   button mainly covers "I want it right now" rather than being the
-     *   only way to see it.
+     *   was penalized, so this starts a bounded poll that waits for a NEW,
+     *   not-yet-shown penalty ([togglePenaltyDetailPoll]) rather than opening
+     *   the manual picker; tapping again while it runs cancels it. Automatic
+     *   detection also runs independently on every sync tick (see
+     *   [checkForNewPenalty]); both share [handledPenaltyEventIds], so a
+     *   penalty is only ever shown once.
      * - Torneopal disabled: opens the manual picker ([StreamingUiState.penaltyTrackerExpanded]),
      *   a single-step version of the goal picker — one player, no passer,
      *   since a penalty only ever involves one player.
@@ -791,7 +863,7 @@ class StreamingViewModel @Inject constructor(
         // Clock stays stopped — operator presses play when play resumes
         // (mirrors submitGoalInternal; a manually-entered penalty has no
         // Torneopal event_id, so it never affects the auto-detection
-        // baseline in lastAutoNotifiedPenaltyEventId).
+        // baseline in handledPenaltyEventIds).
     }
 
     // ── Stream lifecycle ──────────────────────────────────────────────────
@@ -2469,8 +2541,8 @@ class StreamingViewModel @Inject constructor(
      * fetches after a goal — except here it runs on every tick rather than
      * only when triggered.
      *
-     * The first call after [setGame] (i.e. [lastAutoNotifiedPenaltyEventId]
-     * is still null) only seeds the baseline silently — it does NOT show a
+     * The first call after [setGame] (i.e. [penaltyBaselineSeeded] is still
+     * false) only seeds the baseline silently — it does NOT show a
      * banner — so a penalty that happened before this stream/poll started
      * doesn't suddenly "appear" the moment auto-detection kicks in. This
      * mirrors goal detection's own baseline: it only reacts to a score
@@ -2479,11 +2551,16 @@ class StreamingViewModel @Inject constructor(
      */
     private fun checkForNewPenalty(game: Game) {
         viewModelScope.launch {
+            if (!penaltyBaselineSeeded) {
+                ensurePenaltyBaseline(game)
+                return@launch
+            }
             val penalty = fetchLastPenaltyUseCase.execute(game.id).getOrNull() ?: return@launch
-            if (penalty.eventId.isBlank()) return@launch
-            val previousId = lastAutoNotifiedPenaltyEventId
-            lastAutoNotifiedPenaltyEventId = penalty.eventId
-            if (previousId == null || previousId == penalty.eventId) return@launch
+            if (!markPenaltyHandledIfNew(penalty)) return@launch
+            // A button-started poll waiting for this same penalty is now moot.
+            penaltyPollJob?.cancel()
+            penaltyPollJob = null
+            _uiState.update { it.copy(penaltyPollActive = false) }
             showPenaltyBanner(penalty)
         }
     }
