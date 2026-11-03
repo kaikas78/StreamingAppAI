@@ -56,6 +56,8 @@ class DataStoreConfigAdapter @Inject constructor(
         // Replay
         val REPLAY_DURATION_SECONDS   = intPreferencesKey("replay_duration_seconds")
         val AUTO_REPLAY_ON_GOAL       = booleanPreferencesKey("auto_replay_on_goal")
+        val GOAL_REPLAY_DELAY_SECONDS = intPreferencesKey("goal_replay_delay_seconds")
+        val SAVE_GOAL_REPLAY_WITHOUT_PLAYING = booleanPreferencesKey("save_goal_replay_without_playing")
         // YouTube OAuth2
         val YOUTUBE_OAUTH_CLIENT_ID   = stringPreferencesKey("youtube_oauth_client_id")
         val YOUTUBE_ACCESS_TOKEN      = stringPreferencesKey("youtube_access_token")
@@ -282,6 +284,20 @@ class DataStoreConfigAdapter @Inject constructor(
 
     override suspend fun setAutoReplayOnGoalEnabled(enabled: Boolean) {
         dataStore.edit { prefs -> prefs[Keys.AUTO_REPLAY_ON_GOAL] = enabled }
+    }
+
+    override suspend fun getGoalReplayDelaySeconds(): Int =
+        (dataStore.data.first()[Keys.GOAL_REPLAY_DELAY_SECONDS] ?: 0).coerceIn(0, 20)
+
+    override suspend fun setGoalReplayDelaySeconds(seconds: Int) {
+        dataStore.edit { prefs -> prefs[Keys.GOAL_REPLAY_DELAY_SECONDS] = seconds.coerceIn(0, 20) }
+    }
+
+    override suspend fun isSaveGoalReplayWithoutPlayingEnabled(): Boolean =
+        dataStore.data.first()[Keys.SAVE_GOAL_REPLAY_WITHOUT_PLAYING] ?: false
+
+    override suspend fun setSaveGoalReplayWithoutPlayingEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[Keys.SAVE_GOAL_REPLAY_WITHOUT_PLAYING] = enabled }
     }
 
     // ── Player rosters ───────────────────────────────────────────────────

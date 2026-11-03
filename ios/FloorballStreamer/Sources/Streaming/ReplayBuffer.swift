@@ -68,6 +68,33 @@ final class ReplayBuffer {
     /// a separate synchronization mechanism on the view model side.
     private var isPaused = false
 
+    /// True while a delayed goal replay is waiting to start (see
+    /// `StreamingViewModel.triggerReplay(startDelaySeconds:)`). Its clip was
+    /// already snapshotted at the goal press, so buffering more raw frames
+    /// during the wait would only hold a SECOND copy's worth of memory
+    /// (up to ~1 GB more at 1080p — see the header note) for nothing: the
+    /// replay button cancels rather than starts a replay during the wait,
+    /// and buffering pauses during playback anyway. While holding, `add(_:)`
+    /// only tracks the newest frame's timestamp (`lastSeenPresentationTimeUs`)
+    /// — that must stay fresh, because it is the live-timeline anchor the
+    /// replay is retimed onto once the wait ends.
+    private var isHoldingForPendingReplay = false
+
+    /// Presentation timestamp of the newest live frame `add(_:)` accepted,
+    /// whether it was stored or (while holding) only observed.
+    private var lastSeenPresentationTimeUs: Int64?
+
+    /// Enter/leave hold mode — see `isHoldingForPendingReplay`. Entering
+    /// also drops the already-buffered frames: the pending replay's own
+    /// snapshot keeps the ones it needs alive. Idempotent — safe to call
+    /// repeatedly (the countdown loop re-asserts it every tick).
+    func setHoldingForPendingReplay(_ holding: Bool) {
+        queue.sync {
+            if holding && !isHoldingForPendingReplay { frames.removeAll() }
+            isHoldingForPendingReplay = holding
+        }
+    }
+
     /// Call before publishing buffered/saved frames live, and again once
     /// the replay ends — see `isPaused`'s doc comment above.
     func setPaused(_ paused: Bool) {
@@ -81,7 +108,7 @@ final class ReplayBuffer {
     /// frame, mirroring `lastLiveVideoTimestampUs` in
     /// StreamingViewModel.kt.
     var lastPresentationTimeUs: Int64? {
-        queue.sync { frames.last?.presentationTimeUs }
+        queue.sync { lastSeenPresentationTimeUs ?? frames.last?.presentationTimeUs }
     }
 
     /// Call from `onVideoFrameCaptured` for every live video frame. Evicts
@@ -92,6 +119,8 @@ final class ReplayBuffer {
         let cutoff = ptsUs - Int64(Self.maxDurationSeconds) * 1_000_000
         queue.sync {
             guard !isPaused else { return }
+            lastSeenPresentationTimeUs = ptsUs
+            guard !isHoldingForPendingReplay else { return }
             frames.append(Frame(sampleBuffer: sampleBuffer, presentationTimeUs: ptsUs))
             frames.removeAll { $0.presentationTimeUs < cutoff }
         }
@@ -112,6 +141,10 @@ final class ReplayBuffer {
     /// Call when a stream ends — prevents stale frames from a previous
     /// session bleeding into the next one's buffer.
     func clear() {
-        queue.sync { frames.removeAll() }
+        queue.sync {
+            frames.removeAll()
+            lastSeenPresentationTimeUs = nil
+            isHoldingForPendingReplay = false
+        }
     }
 }

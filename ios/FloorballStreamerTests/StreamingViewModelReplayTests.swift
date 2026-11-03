@@ -120,7 +120,94 @@ final class StreamingViewModelReplayTests: XCTestCase {
         XCTAssertNil(viewModel.errorMessage)
     }
 
+    // MARK: - Goal replay start delay
+
+    func test_goalReplay_withStartDelay_waitsThenPlaysTheClipCapturedAtThePress() async throws {
+        await waitForLiveStatus()
+        configStore.autoReplayOnGoalEnabled = true
+        configStore.goalReplayDelaySecondsValue = 1
+        try feedLiveFrames(count: 5)
+
+        viewModel.openGoalTracker()
+
+        // Inside the 1s wait: countdown showing, job active (so the replay
+        // button cancels), but nothing replayed yet — live is untouched.
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(viewModel.replayStartsInSeconds, 1)
+        XCTAssertTrue(viewModel.replayJobActive)
+        XCTAssertFalse(viewModel.isReplaying)
+        XCTAssertEqual(session.pauseCameraForReplayCallCount, 0)
+        XCTAssertTrue(session.publishedReplayFrames.isEmpty)
+
+        // After the wait the clip captured at the press plays.
+        await waitUntil(timeoutMs: 3_000) { !self.session.publishedReplayFrames.isEmpty }
+        XCTAssertNil(viewModel.replayStartsInSeconds)
+        XCTAssertEqual(session.pauseCameraForReplayCallCount, 1)
+        XCTAssertNil(viewModel.errorMessage)
+    }
+
+    func test_goalReplay_withStartDelay_isCancelledByReplayButtonDuringTheWait() async throws {
+        await waitForLiveStatus()
+        configStore.autoReplayOnGoalEnabled = true
+        configStore.goalReplayDelaySecondsValue = 2
+        try feedLiveFrames(count: 5)
+
+        viewModel.openGoalTracker()
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertTrue(viewModel.replayJobActive)
+
+        viewModel.onReplayButtonPressed()
+        await waitUntil(timeoutMs: 1_000) { !self.viewModel.replayJobActive }
+
+        XCTAssertFalse(viewModel.replayJobActive)
+        XCTAssertNil(viewModel.replayStartsInSeconds)
+        // Well past where the 2s wait would have ended — still nothing played.
+        try await Task.sleep(nanoseconds: 2_200_000_000)
+        XCTAssertEqual(session.pauseCameraForReplayCallCount, 0)
+        XCTAssertTrue(session.publishedReplayFrames.isEmpty)
+    }
+
+    func test_goalButton_withAutoReplayOff_andSaveOnly_savesTheClipWithoutPlayingIt() async throws {
+        await waitForLiveStatus()
+        configStore.autoReplayOnGoalEnabled = false
+        configStore.saveGoalReplayWithoutPlayingEnabled = true
+        try feedLiveFrames(count: 5)
+
+        viewModel.openGoalTracker()
+        await waitUntil(timeoutMs: 2_000) { self.replayStore.saveReplayCallCount == 1 }
+
+        XCTAssertEqual(replayStore.saveReplayCallCount, 1)
+        XCTAssertEqual(replayStore.lastSavedFrames?.count, 5)
+        XCTAssertFalse(viewModel.replayJobActive)
+        XCTAssertFalse(viewModel.isReplaying)
+        XCTAssertEqual(session.pauseCameraForReplayCallCount, 0)
+        XCTAssertTrue(session.publishedReplayFrames.isEmpty)
+    }
+
+    func test_goalButton_withAutoReplayOff_andSaveOnlyOff_capturesNothing() async throws {
+        await waitForLiveStatus()
+        configStore.autoReplayOnGoalEnabled = false
+        configStore.saveGoalReplayWithoutPlayingEnabled = false
+        try feedLiveFrames(count: 5)
+
+        viewModel.openGoalTracker()
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        XCTAssertEqual(replayStore.saveReplayCallCount, 0)
+        XCTAssertFalse(viewModel.replayJobActive)
+        XCTAssertTrue(session.publishedReplayFrames.isEmpty)
+    }
+
     // MARK: - Helpers
+
+    /// Pushes `count` fake camera frames, 200ms apart, through the session's
+    /// capture callback into the view model's replay ring buffer.
+    private func feedLiveFrames(count: Int) throws {
+        for index in 0..<count {
+            let buffer = try XCTUnwrap(TestSampleBufferFactory.make(presentationTimeUs: Int64(index) * 200_000))
+            session.onVideoFrameCaptured?(buffer)
+        }
+    }
 
     private func waitForLiveStatus() async {
         session.onConnectionSuccess?()

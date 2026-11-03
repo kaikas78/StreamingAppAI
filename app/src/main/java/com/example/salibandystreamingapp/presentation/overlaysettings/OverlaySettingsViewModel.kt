@@ -39,6 +39,8 @@ class OverlaySettingsViewModel @Inject constructor(
             _uiState.update { it.copy(isLoading = true) }
             val config = configurationPort.getDefaultOverlayConfig()
             val autoReplayOnGoal = configurationPort.isAutoReplayOnGoalEnabled()
+            val goalReplayDelaySeconds = configurationPort.getGoalReplayDelaySeconds()
+            val saveGoalReplayWithoutPlaying = configurationPort.isSaveGoalReplayWithoutPlayingEnabled()
             val eventPollIntervalSeconds = configurationPort.getEventPollIntervalSeconds()
             val goalEventMatchMaxAttempts = configurationPort.getGoalEventMatchMaxAttempts()
             val goalEventMatchRetryDelaySeconds = configurationPort.getGoalEventMatchRetryDelaySeconds()
@@ -51,6 +53,8 @@ class OverlaySettingsViewModel @Inject constructor(
                             config = config,
                             advertisements = ads,
                             autoReplayOnGoalEnabled = autoReplayOnGoal,
+                            goalReplayDelaySeconds = goalReplayDelaySeconds,
+                            saveGoalReplayWithoutPlaying = saveGoalReplayWithoutPlaying,
                             eventPollIntervalSeconds = eventPollIntervalSeconds,
                             goalEventMatchMaxAttempts = goalEventMatchMaxAttempts,
                             goalEventMatchRetryDelaySeconds = goalEventMatchRetryDelaySeconds,
@@ -65,6 +69,8 @@ class OverlaySettingsViewModel @Inject constructor(
                         it.copy(
                             config = config,
                             autoReplayOnGoalEnabled = autoReplayOnGoal,
+                            goalReplayDelaySeconds = goalReplayDelaySeconds,
+                            saveGoalReplayWithoutPlaying = saveGoalReplayWithoutPlaying,
                             eventPollIntervalSeconds = eventPollIntervalSeconds,
                             goalEventMatchMaxAttempts = goalEventMatchMaxAttempts,
                             goalEventMatchRetryDelaySeconds = goalEventMatchRetryDelaySeconds,
@@ -93,6 +99,35 @@ class OverlaySettingsViewModel @Inject constructor(
         viewModelScope.launch {
             configurationPort.setAutoReplayOnGoalEnabled(enabled)
             _uiState.update { it.copy(autoReplayOnGoalEnabled = enabled) }
+        }
+    }
+
+    /**
+     * Only applies while auto replay on goal is off: the goal button then
+     * saves the goal clip to Saved Replays without playing it. Persisted
+     * immediately and re-read by [StreamingViewModel] on every goal press.
+     */
+    fun setSaveGoalReplayWithoutPlayingEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            configurationPort.setSaveGoalReplayWithoutPlayingEnabled(enabled)
+            _uiState.update { it.copy(saveGoalReplayWithoutPlaying = enabled) }
+        }
+    }
+
+    /**
+     * Seconds (0–20) to wait after the goal button press before the automatic
+     * goal replay starts — see ConfigurationPort.getGoalReplayDelaySeconds.
+     * Persisted immediately; [StreamingViewModel] re-reads it on every goal
+     * press, so a mid-game change applies to the very next goal.
+     */
+    fun setGoalReplayDelaySeconds(seconds: Int) {
+        val clamped = seconds.coerceIn(0, 20)
+        // The slider reports many float changes per drag — only persist when
+        // the whole-second value actually changes.
+        if (clamped == _uiState.value.goalReplayDelaySeconds) return
+        _uiState.update { it.copy(goalReplayDelaySeconds = clamped) }
+        viewModelScope.launch {
+            configurationPort.setGoalReplayDelaySeconds(clamped)
         }
     }
 

@@ -133,6 +133,11 @@ final class StreamingViewModel: ObservableObject {
     /// its role as the replay button's toggle condition
     /// (`onReplayButtonPressed` below).
     @Published private(set) var replayJobActive = false
+    /// Whole seconds left before a delayed goal replay starts, or nil when
+    /// no replay is waiting. `replayJobActive` is already true during the
+    /// wait, so tapping the replay button cancels it. Mirrors
+    /// `StreamingUiState.replayStartsInSeconds` on Android.
+    @Published private(set) var replayStartsInSeconds: Int?
     @Published private(set) var savedReplays: [SavedReplay] = []
     @Published var savedReplaysExpanded = false
 
@@ -174,6 +179,14 @@ final class StreamingViewModel: ObservableObject {
     /// property's own comment), so a plain `Bool` is safe here without an
     /// equivalent caveat.
     private var stopReplayRequested = false
+
+    /// Bumped every time a new `replayTask` starts. A superseded task is
+    /// only cancelled and its `defer` runs later — after the new task has
+    /// already set `replayJobActive` — so each task clears that flag only
+    /// if it is still the newest. Matters most for a delayed goal replay
+    /// being replaced mid-wait. Mirrors `replayJobGeneration` in
+    /// StreamingViewModel.kt.
+    private var replayJobGeneration = 0
 
     // Constants mirrored from StreamingViewModel.kt.
     private static let reconnectInitialDelayMs: UInt64 = 3_000
@@ -292,6 +305,7 @@ final class StreamingViewModel: ObservableObject {
         isReplaying = false
         replayProgress = 0
         replayJobActive = false
+        replayStartsInSeconds = nil
         coordinator.stopStream()
         coordinator.startPreview() // resume idle preview, matching Android's "camera preview restarts" behavior
     }
@@ -471,9 +485,7 @@ final class StreamingViewModel: ObservableObject {
         // tracker, so trigger the instant replay the same way it does.
         // Mirrors StreamingViewModel.kt's identical comment/behavior at
         // this exact call site.
-        if configStore.isAutoReplayOnGoalEnabled() {
-            triggerReplay()
-        }
+        triggerGoalReplay()
 
         guard let teamId = configStore.torneopalTeamId(), !teamId.isEmpty else { return }
         goalPollActive = true
@@ -627,9 +639,7 @@ final class StreamingViewModel: ObservableObject {
         // made mid-game takes effect immediately. Mirrors
         // StreamingViewModel.kt's identical comment/behavior at this exact
         // call site.
-        if configStore.isAutoReplayOnGoalEnabled() {
-            triggerReplay()
-        }
+        triggerGoalReplay()
     }
 
     func startManualGoalEntry(isHome: Bool) {
@@ -906,7 +916,14 @@ final class StreamingViewModel: ObservableObject {
     /// muxed into its own file in the background (`saveReplayToFile`) so
     /// it can be shown again later via `playSavedReplay`. Mirrors
     /// `triggerReplay` in StreamingViewModel.kt.
-    func triggerReplay() {
+    ///
+    /// `startDelaySeconds` postpones only the START of playback: the clip
+    /// is still snapshotted right now (the seconds before this call), the
+    /// live feed keeps going during the wait, then the clip plays. The
+    /// snapshot has to happen up front — the ring buffer only reaches back
+    /// `ReplayBuffer.maxDurationSeconds`, so snapshotting after the wait
+    /// would lose the moment being replayed.
+    func triggerReplay(startDelaySeconds: Int = 0) {
         guard !isReplaying else { return }
         guard status == .live else { return }
 
@@ -918,7 +935,24 @@ final class StreamingViewModel: ObservableObject {
         }
 
         saveReplayToFile(frames)
-        runReplayTask(frames: frames, capUs: Int64(durationSeconds) * 1_000_000)
+        runReplayTask(frames: frames, capUs: Int64(durationSeconds) * 1_000_000, startDelaySeconds: startDelaySeconds)
+    }
+
+    /// Goal-button replay: if auto-replay-on-goal is enabled, snapshots the
+    /// replay now and starts it after the configured goal replay delay
+    /// (0-20s, Overlay Settings) so viewers see some live celebration
+    /// first. Both settings are re-read fresh on every press. Mirrors
+    /// `triggerGoalReplay` in StreamingViewModel.kt.
+    private func triggerGoalReplay() {
+        guard configStore.isAutoReplayOnGoalEnabled() else {
+            // Auto replay off: optionally still capture the goal clip into
+            // Saved Replays (not played) for the operator to start manually.
+            if configStore.isSaveGoalReplayWithoutPlayingEnabled() {
+                saveGoalReplayWithoutPlaying()
+            }
+            return
+        }
+        triggerReplay(startDelaySeconds: configStore.goalReplayDelaySeconds().clamped(to: 0...20))
     }
 
     /// Plays a clip previously written by `saveReplayToFile` back into the
@@ -934,9 +968,11 @@ final class StreamingViewModel: ObservableObject {
         replayTask?.cancel()
         stopReplayRequested = false
         replayJobActive = true
+        replayJobGeneration += 1
+        let generation = replayJobGeneration
         replayTask = Task { [weak self] in
             guard let self else { return }
-            defer { self.replayJobActive = false }
+            defer { if generation == self.replayJobGeneration { self.replayJobActive = false } }
             let result = await self.replayStore.loadReplayFrames(replay)
             guard case .success(let sampleBuffers) = result, !sampleBuffers.isEmpty else {
                 self.errorMessage = "Could not load saved replay \"\(replay.label)\"."
@@ -995,9 +1031,11 @@ final class StreamingViewModel: ObservableObject {
         replayTask?.cancel()
         stopReplayRequested = false
         replayJobActive = true
+        replayJobGeneration += 1
+        let generation = replayJobGeneration
         replayTask = Task { [weak self] in
             guard let self else { return }
-            defer { self.replayJobActive = false }
+            defer { if generation == self.replayJobGeneration { self.replayJobActive = false } }
             for replay in queue {
                 // Checked before starting each clip so a stop pressed
                 // during the brief post-clip badge delay (see
@@ -1017,15 +1055,73 @@ final class StreamingViewModel: ObservableObject {
 
     /// Cancels any in-flight replay and starts `playFramesLiveInternal` for
     /// `frames`. Mirrors `playPacketsLive` in StreamingViewModel.kt.
-    private func runReplayTask(frames: [ReplayBuffer.Frame], capUs: Int64) {
+    private func runReplayTask(frames: [ReplayBuffer.Frame], capUs: Int64, startDelaySeconds: Int = 0) {
         replayTask?.cancel()
         stopReplayRequested = false
         replayJobActive = true
+        replayJobGeneration += 1
+        let generation = replayJobGeneration
         replayTask = Task { [weak self] in
             guard let self else { return }
-            defer { self.replayJobActive = false }
+            defer { if generation == self.replayJobGeneration { self.replayJobActive = false } }
+            if startDelaySeconds > 0 {
+                guard await self.awaitReplayStartDelay(seconds: startDelaySeconds) else { return }
+            }
             await self.playFramesLiveInternal(frames, capUs: capUs)
         }
+    }
+
+    /// Snapshots the last `replayDurationSeconds` and saves it to Saved
+    /// Replays WITHOUT playing it — the goal button's "save only" mode. The
+    /// operator starts it later from the Saved Replays panel
+    /// (`playSavedReplay`). Unlike Android, skipped while a replay is
+    /// playing or a delayed one is waiting: iOS's ring buffer stops
+    /// storing frames then, so a snapshot would not be the footage before
+    /// this press. Mirrors `saveGoalReplayWithoutPlaying` in
+    /// StreamingViewModel.kt.
+    private func saveGoalReplayWithoutPlaying() {
+        guard status == .live else { return }
+        guard !isReplaying, replayStartsInSeconds == nil else {
+            errorMessage = "A replay is running — goal clip not saved."
+            return
+        }
+        let frames = replayBuffer.snapshot(durationSeconds: replayDurationSeconds)
+        guard !frames.isEmpty else {
+            errorMessage = "Not enough footage buffered yet — goal clip not saved."
+            return
+        }
+        saveReplayToFile(frames)
+    }
+
+    /// Waits `seconds` before a delayed goal replay starts, publishing a
+    /// whole-second countdown in `replayStartsInSeconds` for the replay
+    /// button. The live feed is never gated during the wait, and the ring
+    /// buffer is put in hold mode (see `ReplayBuffer.setHoldingForPendingReplay`)
+    /// so it doesn't buffer a second clip's worth of raw frames while the
+    /// already-snapshotted one waits. Returns false (skip the replay) if
+    /// the task was cancelled, the operator tapped the replay button
+    /// meanwhile, or the stream is no longer live. Mirrors
+    /// `awaitReplayStartDelay` in StreamingViewModel.kt.
+    private func awaitReplayStartDelay(seconds: Int) async -> Bool {
+        replayBuffer.setHoldingForPendingReplay(true)
+        defer {
+            replayBuffer.setHoldingForPendingReplay(false)
+            replayStartsInSeconds = nil
+        }
+        let tickMs: Int64 = 100
+        var remainingMs = Int64(seconds) * 1_000
+        while remainingMs > 0 {
+            if Task.isCancelled || stopReplayRequested || status != .live { return false }
+            // Re-asserted every tick: a superseded (cancelled) pending
+            // replay's own `defer` may have just switched hold mode off.
+            replayBuffer.setHoldingForPendingReplay(true)
+            let secondsLeft = Int((remainingMs + 999) / 1_000)
+            if replayStartsInSeconds != secondsLeft { replayStartsInSeconds = secondsLeft }
+            let step = min(tickMs, remainingMs)
+            try? await Task.sleep(nanoseconds: UInt64(step) * 1_000_000)
+            remainingMs -= step
+        }
+        return !Task.isCancelled && !stopReplayRequested && status == .live
     }
 
     /// Core replay playback loop, shared by `triggerReplay` (a fresh

@@ -250,9 +250,19 @@ struct StreamingView: View {
         Button {
             viewModel.onReplayButtonPressed()
         } label: {
-            Image(systemName: viewModel.replayJobActive ? "stop.circle.fill" : "arrow.uturn.backward.circle")
-                .foregroundColor(.white)
-                .font(.title3)
+            // While a delayed goal replay is waiting to start, show the
+            // countdown instead of the icon; tapping cancels it (mirrors
+            // StreamingScreen.kt's ReplayButton).
+            if let secondsLeft = viewModel.replayStartsInSeconds {
+                Text("\(secondsLeft)")
+                    .font(.title3.bold())
+                    .foregroundColor(.orange)
+                    .accessibilityLabel("Replay starts in \(secondsLeft) seconds, tap to cancel")
+            } else {
+                Image(systemName: viewModel.replayJobActive ? "stop.circle.fill" : "arrow.uturn.backward.circle")
+                    .foregroundColor(.white)
+                    .font(.title3)
+            }
         }
         .disabled(viewModel.status != .live)
         .opacity(viewModel.status == .live ? 1 : 0.35)

@@ -58,6 +58,18 @@ protocol ConfigurationStore: AnyObject {
     func saveReplayDurationSeconds(_ seconds: Int)
     func isAutoReplayOnGoalEnabled() -> Bool
     func setAutoReplayOnGoalEnabled(_ enabled: Bool)
+    /// Seconds (0-20) to wait after the goal button press before the
+    /// automatic goal replay starts — the clip itself is still the
+    /// `replayDurationSeconds` before the press. Mirrors
+    /// `ConfigurationPort.getGoalReplayDelaySeconds` on Android. Default 0.
+    func goalReplayDelaySeconds() -> Int
+    func setGoalReplayDelaySeconds(_ seconds: Int)
+    /// Only used while auto replay on goal is off: the goal button still
+    /// saves the goal clip to Saved Replays without playing it, for the
+    /// operator to start manually. Mirrors
+    /// `ConfigurationPort.isSaveGoalReplayWithoutPlayingEnabled`. Default false.
+    func isSaveGoalReplayWithoutPlayingEnabled() -> Bool
+    func setSaveGoalReplayWithoutPlayingEnabled(_ enabled: Bool)
 
     func homeTeamRosterCsv() -> String
     func saveHomeTeamRosterCsv(_ csv: String)
@@ -169,6 +181,10 @@ final class DefaultConfigurationStore: ConfigurationStore {
     func saveReplayDurationSeconds(_ seconds: Int) { defaults.replayDurationSeconds = seconds }
     func isAutoReplayOnGoalEnabled() -> Bool { defaults.isAutoReplayOnGoalEnabled }
     func setAutoReplayOnGoalEnabled(_ enabled: Bool) { defaults.isAutoReplayOnGoalEnabled = enabled }
+    func goalReplayDelaySeconds() -> Int { defaults.goalReplayDelaySeconds }
+    func setGoalReplayDelaySeconds(_ seconds: Int) { defaults.goalReplayDelaySeconds = seconds }
+    func isSaveGoalReplayWithoutPlayingEnabled() -> Bool { defaults.isSaveGoalReplayWithoutPlayingEnabled }
+    func setSaveGoalReplayWithoutPlayingEnabled(_ enabled: Bool) { defaults.isSaveGoalReplayWithoutPlayingEnabled = enabled }
 
     func homeTeamRosterCsv() -> String { defaults.homeTeamRosterCsv }
     func saveHomeTeamRosterCsv(_ csv: String) { defaults.homeTeamRosterCsv = csv }

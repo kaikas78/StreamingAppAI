@@ -162,6 +162,13 @@ data class StreamingUiState(
      * not just whichever clip happens to be in flight right now.
      */
     val replayJobActive: Boolean = false,
+    /**
+     * Whole seconds left before a delayed goal replay starts playing (see
+     * ConfigurationPort.getGoalReplayDelaySeconds), or null when no replay is
+     * waiting to start. [replayJobActive] is already true during this wait, so
+     * tapping the replay button cancels the pending replay.
+     */
+    val replayStartsInSeconds: Int? = null,
     val replayProgress: Float = 0f,
     val replayDurationSeconds: Int = 10,
     /** Replays auto-saved to their own file this session, most recent first. */

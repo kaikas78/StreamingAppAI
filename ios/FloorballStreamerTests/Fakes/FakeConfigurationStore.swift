@@ -32,6 +32,8 @@ final class FakeConfigurationStore: ConfigurationStore {
     var totalGameClockEnabled = false
     var replayDurationSecondsValue = 15
     var autoReplayOnGoalEnabled = false
+    var goalReplayDelaySecondsValue = 0
+    var saveGoalReplayWithoutPlayingEnabled = false
     var homeRosterCsv = "10,Test Home Player"
     var awayRosterCsv = "20,Test Away Player"
     var goalBannerDurationSecondsValue = 8
@@ -96,6 +98,10 @@ final class FakeConfigurationStore: ConfigurationStore {
     func saveReplayDurationSeconds(_ seconds: Int) { replayDurationSecondsValue = seconds }
     func isAutoReplayOnGoalEnabled() -> Bool { autoReplayOnGoalEnabled }
     func setAutoReplayOnGoalEnabled(_ enabled: Bool) { autoReplayOnGoalEnabled = enabled }
+    func goalReplayDelaySeconds() -> Int { goalReplayDelaySecondsValue }
+    func setGoalReplayDelaySeconds(_ seconds: Int) { goalReplayDelaySecondsValue = seconds }
+    func isSaveGoalReplayWithoutPlayingEnabled() -> Bool { saveGoalReplayWithoutPlayingEnabled }
+    func setSaveGoalReplayWithoutPlayingEnabled(_ enabled: Bool) { saveGoalReplayWithoutPlayingEnabled = enabled }
 
     func homeTeamRosterCsv() -> String { homeRosterCsv }
     func saveHomeTeamRosterCsv(_ csv: String) { homeRosterCsv = csv }

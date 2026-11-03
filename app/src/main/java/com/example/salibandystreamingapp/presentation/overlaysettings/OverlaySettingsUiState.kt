@@ -8,6 +8,10 @@ data class OverlaySettingsUiState(
     val advertisements: List<Advertisement> = emptyList(),
     /** Whether opening the goal-scorer panel auto-starts an instant replay. */
     val autoReplayOnGoalEnabled: Boolean = true,
+    /** See ConfigurationPort.getGoalReplayDelaySeconds — wait before the goal replay starts (0-20s). */
+    val goalReplayDelaySeconds: Int = 0,
+    /** See ConfigurationPort.isSaveGoalReplayWithoutPlayingEnabled — only applies while auto replay is off. */
+    val saveGoalReplayWithoutPlaying: Boolean = false,
     /** See ConfigurationPort.getEventPollIntervalSeconds — Torneopal score/goal poll interval (10-120s). */
     val eventPollIntervalSeconds: Int = 30,
     /** See ConfigurationPort.getGoalEventMatchMaxAttempts (1-10). */

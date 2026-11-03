@@ -53,6 +53,8 @@ final class UserDefaultsConfigStore {
 
         static let replayDurationSeconds = "replay_duration_seconds"
         static let autoReplayOnGoal = "auto_replay_on_goal"
+        static let goalReplayDelaySeconds = "goal_replay_delay_seconds"
+        static let saveGoalReplayWithoutPlaying = "save_goal_replay_without_playing"
 
         static let youTubeOAuthClientId = "youtube_oauth_client_id"
         static let youTubeBroadcastId = "youtube_broadcast_id"
@@ -188,6 +190,16 @@ final class UserDefaultsConfigStore {
     var isAutoReplayOnGoalEnabled: Bool {
         get { defaults.object(forKey: Key.autoReplayOnGoal) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Key.autoReplayOnGoal) }
+    }
+
+    var goalReplayDelaySeconds: Int {
+        get { clamp(defaults.object(forKey: Key.goalReplayDelaySeconds) as? Int ?? 0, 0, 20) }
+        set { defaults.set(clamp(newValue, 0, 20), forKey: Key.goalReplayDelaySeconds) }
+    }
+
+    var isSaveGoalReplayWithoutPlayingEnabled: Bool {
+        get { defaults.object(forKey: Key.saveGoalReplayWithoutPlaying) as? Bool ?? false }
+        set { defaults.set(newValue, forKey: Key.saveGoalReplayWithoutPlaying) }
     }
 
     // MARK: - Player rosters

@@ -30,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
@@ -140,6 +141,60 @@ fun OverlaySettingsScreen(
                         onCheckedChange = { viewModel.setAutoReplayOnGoalEnabled(it) }
                     )
                 }
+                if (!uiState.autoReplayOnGoalEnabled) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Save goal clip without playing",
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = uiState.saveGoalReplayWithoutPlaying,
+                            onCheckedChange = { viewModel.setSaveGoalReplayWithoutPlayingEnabled(it) }
+                        )
+                    }
+                    Text(
+                        "The goal button saves the seconds before the press to Saved " +
+                            "Replays without showing them. Start the clip yourself from " +
+                            "the Saved Replays list when it suits.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Goal replay start delay")
+                    Text(
+                        if (uiState.goalReplayDelaySeconds == 0) "Instant"
+                        else "${uiState.goalReplayDelaySeconds} s",
+                        color = if (uiState.autoReplayOnGoalEnabled) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Slider(
+                    value = uiState.goalReplayDelaySeconds.toFloat(),
+                    onValueChange = { viewModel.setGoalReplayDelaySeconds(Math.round(it)) },
+                    valueRange = 0f..20f,
+                    steps = 19,        // 0,1,2…20 = 21 values → 19 steps between them
+                    enabled = uiState.autoReplayOnGoalEnabled,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    "How long to keep showing the live celebration after the goal " +
+                        "button is pressed before the replay starts. The replay still " +
+                        "shows the seconds leading up to the button press. Tap the " +
+                        "replay button during the wait to cancel it.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Spacer(Modifier.height(16.dp))
                 HorizontalDivider()
                 Spacer(Modifier.height(16.dp))

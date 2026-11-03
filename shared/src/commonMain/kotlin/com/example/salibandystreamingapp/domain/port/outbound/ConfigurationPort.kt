@@ -135,6 +135,26 @@ interface ConfigurationPort {
      */
     suspend fun isAutoReplayOnGoalEnabled(): Boolean
     suspend fun setAutoReplayOnGoalEnabled(enabled: Boolean)
+    /**
+     * How long (0–20 s) to wait after the goal button is pressed before the
+     * automatic goal replay starts playing, so viewers see some of the live
+     * celebration first. The replayed clip is still the [getReplayDurationSeconds]
+     * leading up to the button press — only its start is postponed. Applies to
+     * the goal-triggered auto replay only; the manual replay button stays
+     * instant. Changeable mid-game from Overlay Settings. Default: 0 (instant).
+     */
+    suspend fun getGoalReplayDelaySeconds(): Int
+    suspend fun setGoalReplayDelaySeconds(seconds: Int)
+    /**
+     * Only used while [isAutoReplayOnGoalEnabled] is false: whether the goal
+     * button still captures the goal clip (the [getReplayDurationSeconds]
+     * before the press) into Saved Replays — without playing it — so the
+     * operator can start it manually from the Saved Replays panel whenever
+     * suits. Changeable mid-game from Overlay Settings. Default: false (the
+     * goal button captures nothing when auto replay is off, as before).
+     */
+    suspend fun isSaveGoalReplayWithoutPlayingEnabled(): Boolean
+    suspend fun setSaveGoalReplayWithoutPlayingEnabled(enabled: Boolean)
 
     // ── Player rosters (CSV: "number,name" per line) ─────────────────────
     /** Raw CSV text for the home team roster. Default: empty string. */

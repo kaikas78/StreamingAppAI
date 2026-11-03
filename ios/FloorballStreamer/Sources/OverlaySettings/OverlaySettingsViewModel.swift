@@ -13,6 +13,8 @@ final class OverlaySettingsViewModel: ObservableObject {
     @Published var adRotationIntervalSeconds: Int
     @Published var autoReplayOnGoalEnabled: Bool
     @Published var replayDurationSeconds: Int
+    @Published var goalReplayDelaySeconds: Int
+    @Published var saveGoalReplayWithoutPlaying: Bool
     @Published var eventPollIntervalSeconds: Int
     @Published var goalEventMatchMaxAttempts: Int
     @Published var goalEventMatchRetryDelaySeconds: Int
@@ -29,6 +31,8 @@ final class OverlaySettingsViewModel: ObservableObject {
         self.adRotationIntervalSeconds = config.adRotationIntervalSeconds
         self.autoReplayOnGoalEnabled = configStore.isAutoReplayOnGoalEnabled()
         self.replayDurationSeconds = configStore.replayDurationSeconds()
+        self.goalReplayDelaySeconds = configStore.goalReplayDelaySeconds()
+        self.saveGoalReplayWithoutPlaying = configStore.isSaveGoalReplayWithoutPlayingEnabled()
         self.eventPollIntervalSeconds = configStore.eventPollIntervalSeconds()
         self.goalEventMatchMaxAttempts = configStore.goalEventMatchMaxAttempts()
         self.goalEventMatchRetryDelaySeconds = configStore.goalEventMatchRetryDelaySeconds()
@@ -68,6 +72,21 @@ final class OverlaySettingsViewModel: ObservableObject {
     func setReplayDurationSeconds(_ seconds: Int) {
         replayDurationSeconds = seconds.clamped(to: 5...20)
         configStore.saveReplayDurationSeconds(replayDurationSeconds)
+    }
+
+    /// Only applies while auto replay on goal is off. Mirrors
+    /// `setSaveGoalReplayWithoutPlayingEnabled` in OverlaySettingsViewModel.kt.
+    func setSaveGoalReplayWithoutPlayingEnabled(_ enabled: Bool) {
+        saveGoalReplayWithoutPlaying = enabled
+        configStore.setSaveGoalReplayWithoutPlayingEnabled(enabled)
+    }
+
+    /// Clamped 0-20s. Re-read by `StreamingViewModel` on every goal press,
+    /// so a mid-game change applies to the next goal. Mirrors
+    /// `setGoalReplayDelaySeconds` in OverlaySettingsViewModel.kt.
+    func setGoalReplayDelaySeconds(_ seconds: Int) {
+        goalReplayDelaySeconds = seconds.clamped(to: 0...20)
+        configStore.setGoalReplayDelaySeconds(goalReplayDelaySeconds)
     }
 
     /// Clamped 10-120s.

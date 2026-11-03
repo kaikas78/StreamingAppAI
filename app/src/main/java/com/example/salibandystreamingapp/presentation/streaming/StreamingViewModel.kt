@@ -249,6 +249,16 @@ class StreamingViewModel @Inject constructor(
     @Volatile private var stopReplayRequested = false
 
     /**
+     * Bumped every time a new [replayJob] starts. A superseded job is only
+     * cancelled, and its `finally` runs later — after the new job already set
+     * [StreamingUiState.replayJobActive] — so each job clears that flag only
+     * if it is still the newest one. Matters most for a delayed goal replay
+     * (see [triggerGoalReplay]) being replaced by another replay mid-wait.
+     * Main-thread only.
+     */
+    private var replayJobGeneration = 0
+
+    /**
      * The (unshifted) encoder timestamp of the most recent VIDEO packet actually
      * published to the RTMP stream. Used as the anchor point for shifting a
      * replay clip's timestamps so it continues the live timeline seamlessly —
@@ -1448,15 +1458,9 @@ class StreamingViewModel @Inject constructor(
             )
         }
         // Auto-start an instant replay the moment the goal panel opens, if the
-        // operator has enabled it in Overlay Settings. Re-read the setting
-        // fresh on every open (instead of caching it in uiState) so a change
-        // made mid-game — Overlay Settings is reachable while streaming —
-        // takes effect immediately, without needing a restart.
-        viewModelScope.launch {
-            if (configurationPort.isAutoReplayOnGoalEnabled()) {
-                triggerReplay()
-            }
-        }
+        // operator has enabled it in Overlay Settings (optionally after the
+        // configured start delay — see triggerGoalReplay).
+        triggerGoalReplay()
     }
 
     /**
@@ -1575,11 +1579,7 @@ class StreamingViewModel @Inject constructor(
 
         // Same "a goal just happened" operator intent as the normal goal
         // tracker, so trigger the instant replay the same way it does.
-        viewModelScope.launch {
-            if (configurationPort.isAutoReplayOnGoalEnabled()) {
-                triggerReplay()
-            }
-        }
+        triggerGoalReplay()
 
         // Stop the clock the instant the button is pressed — same as the
         // manual scorer picker does — so the recorded goal time reflects the
@@ -1786,8 +1786,16 @@ class StreamingViewModel @Inject constructor(
      * The captured clip is also muxed into its own file in the background (see
      * [saveReplayToFile]) so it can be shown again later via [playSavedReplay] —
      * e.g. during an intermission — without needing to catch the moment live.
+     *
+     * [startDelayMs] postpones only the *start* of playback: the clip is still
+     * captured from the buffer right now (the seconds leading up to this call),
+     * the live feed keeps going during the wait, and the replay then plays.
+     * Capturing up front matters — the ring buffer only holds 20 s, so waiting
+     * up to 20 s before snapshotting would lose the moment being replayed.
+     * While waiting, [StreamingUiState.replayJobActive] is already true, so
+     * tapping the replay button cancels the pending replay.
      */
-    fun triggerReplay() {
+    fun triggerReplay(startDelayMs: Long = 0L) {
         if (isReplayingFlag) return
         if (_uiState.value.streamStatus !is StreamStatus.Live) return
 
@@ -1802,7 +1810,30 @@ class StreamingViewModel @Inject constructor(
         if (videoPackets.isEmpty()) return
 
         saveReplayToFile(videoPackets)
-        playPacketsLive(videoPackets, capUs = durationMs * 1_000L)
+        playPacketsLive(videoPackets, capUs = durationMs * 1_000L, startDelayMs = startDelayMs)
+    }
+
+    /**
+     * Goal-button replay: if auto-replay-on-goal is enabled, captures the
+     * replay now and starts it after the operator's configured goal replay
+     * delay (0–20 s, Overlay Settings), so viewers see some live celebration
+     * before the replay. Both settings are re-read fresh on every press
+     * (instead of cached in uiState) so a change made mid-game — Overlay
+     * Settings is reachable while streaming — applies to the next goal.
+     */
+    private fun triggerGoalReplay() {
+        viewModelScope.launch {
+            if (!configurationPort.isAutoReplayOnGoalEnabled()) {
+                // Auto replay off: optionally still capture the goal clip into
+                // Saved Replays (not played) for the operator to start manually.
+                if (configurationPort.isSaveGoalReplayWithoutPlayingEnabled()) {
+                    saveGoalReplayWithoutPlaying()
+                }
+                return@launch
+            }
+            val delaySeconds = configurationPort.getGoalReplayDelaySeconds().coerceIn(0, 20)
+            triggerReplay(startDelayMs = delaySeconds * 1_000L)
+        }
     }
 
     /**
@@ -1819,6 +1850,7 @@ class StreamingViewModel @Inject constructor(
         replayJob?.cancel()
         stopReplayRequested = false
         _uiState.update { it.copy(replayJobActive = true) }
+        val generation = ++replayJobGeneration
         replayJob = viewModelScope.launch {
             try {
                 val videoPackets = replayStoragePort.loadReplayPackets(replay).getOrNull()
@@ -1830,7 +1862,7 @@ class StreamingViewModel @Inject constructor(
                 // trimming needed, so cap far beyond its real length.
                 playPacketsLiveInternal(videoPackets, capUs = Long.MAX_VALUE)
             } finally {
-                _uiState.update { it.copy(replayJobActive = false) }
+                if (generation == replayJobGeneration) _uiState.update { it.copy(replayJobActive = false) }
             }
         }
     }
@@ -1878,6 +1910,7 @@ class StreamingViewModel @Inject constructor(
         replayJob?.cancel()
         stopReplayRequested = false
         _uiState.update { it.copy(replayJobActive = true) }
+        val generation = ++replayJobGeneration
         replayJob = viewModelScope.launch {
             try {
                 for (replay in queue) {
@@ -1894,22 +1927,77 @@ class StreamingViewModel @Inject constructor(
                     playPacketsLiveInternal(videoPackets, capUs = Long.MAX_VALUE)
                 }
             } finally {
-                _uiState.update { it.copy(replayJobActive = false) }
+                if (generation == replayJobGeneration) _uiState.update { it.copy(replayJobActive = false) }
             }
         }
     }
 
     /** Cancels any in-flight replay and starts [playPacketsLiveInternal] for [videoPackets]. */
-    private fun playPacketsLive(videoPackets: List<EncodedPacket>, capUs: Long) {
+    private fun playPacketsLive(videoPackets: List<EncodedPacket>, capUs: Long, startDelayMs: Long = 0L) {
         replayJob?.cancel()
         stopReplayRequested = false
         _uiState.update { it.copy(replayJobActive = true) }
+        val generation = ++replayJobGeneration
         replayJob = viewModelScope.launch {
             try {
+                if (startDelayMs > 0L && !awaitReplayStartDelay(startDelayMs)) return@launch
                 playPacketsLiveInternal(videoPackets, capUs)
             } finally {
-                _uiState.update { it.copy(replayJobActive = false) }
+                if (generation == replayJobGeneration) {
+                    _uiState.update { it.copy(replayJobActive = false, replayStartsInSeconds = null) }
+                }
             }
+        }
+    }
+
+    /**
+     * Captures the last [StreamingUiState.replayDurationSeconds] from the ring
+     * buffer and saves it to Saved Replays WITHOUT playing it — the goal
+     * button's "save only" mode (see
+     * ConfigurationPort.isSaveGoalReplayWithoutPlayingEnabled). The operator
+     * then starts it manually from the Saved Replays panel via
+     * [playSavedReplay]. Allowed even while another replay is playing: on
+     * Android the ring buffer keeps receiving live packets during playback,
+     * so the snapshot is still the real live footage before the press.
+     */
+    private fun saveGoalReplayWithoutPlaying() {
+        if (_uiState.value.streamStatus !is StreamStatus.Live) return
+        val durationMs   = _uiState.value.replayDurationSeconds * 1_000L
+        val videoPackets = replayBuffer.snapshot(durationMs).filter { it.isVideo }
+        if (videoPackets.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Not enough footage buffered yet — goal clip not saved.") }
+            return
+        }
+        saveReplayToFile(videoPackets)
+    }
+
+    /**
+     * Waits [delayMs] before a delayed replay starts, publishing a whole-second
+     * countdown in [StreamingUiState.replayStartsInSeconds] for the replay
+     * button. The live feed is never gated during the wait.
+     *
+     * Returns false (replay should be skipped) if the operator tapped the
+     * replay button meanwhile ([stopReplayRequested]) or the stream is no
+     * longer live; true when it's time to play.
+     */
+    private suspend fun awaitReplayStartDelay(delayMs: Long): Boolean {
+        val tickMs = 100L
+        var remainingMs = delayMs
+        try {
+            while (remainingMs > 0L) {
+                if (stopReplayRequested) return false
+                if (_uiState.value.streamStatus !is StreamStatus.Live) return false
+                val secondsLeft = ((remainingMs + 999L) / 1_000L).toInt()
+                if (_uiState.value.replayStartsInSeconds != secondsLeft) {
+                    _uiState.update { it.copy(replayStartsInSeconds = secondsLeft) }
+                }
+                val step = minOf(tickMs, remainingMs)
+                delay(step)
+                remainingMs -= step
+            }
+            return !stopReplayRequested && _uiState.value.streamStatus is StreamStatus.Live
+        } finally {
+            _uiState.update { it.copy(replayStartsInSeconds = null) }
         }
     }
 

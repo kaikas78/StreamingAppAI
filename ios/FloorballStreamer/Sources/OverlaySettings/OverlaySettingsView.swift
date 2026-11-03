@@ -22,6 +22,23 @@ struct OverlaySettingsView: View {
                     get: { viewModel.replayDurationSeconds },
                     set: { viewModel.setReplayDurationSeconds($0) }
                 ), in: 5...20)
+                if !viewModel.autoReplayOnGoalEnabled {
+                    Toggle("Save goal clip without playing", isOn: Binding(
+                        get: { viewModel.saveGoalReplayWithoutPlaying },
+                        set: { viewModel.setSaveGoalReplayWithoutPlayingEnabled($0) }
+                    ))
+                }
+                Stepper(
+                    viewModel.goalReplayDelaySeconds == 0
+                        ? "Goal replay start delay: instant"
+                        : "Goal replay start delay: \(viewModel.goalReplayDelaySeconds)s",
+                    value: Binding(
+                        get: { viewModel.goalReplayDelaySeconds },
+                        set: { viewModel.setGoalReplayDelaySeconds($0) }
+                    ),
+                    in: 0...20
+                )
+                .disabled(!viewModel.autoReplayOnGoalEnabled)
             } header: {
                 Text("Instant Replay")
             } footer: {
@@ -32,7 +49,7 @@ struct OverlaySettingsView: View {
                 // Android's, so this ring buffer hard-caps at 12s
                 // regardless of the value set here — see
                 // ReplayBuffer.swift's header).
-                Text("Replay footage is captured continuously while the camera is on. Clips longer than about 12 seconds may be trimmed — this build buffers more memory per second of replay than the Android app does.")
+                Text("Replay footage is captured continuously while the camera is on. Clips longer than about 12 seconds may be trimmed — this build buffers more memory per second of replay than the Android app does. Goal replay start delay keeps the live celebration on air before the goal replay starts; the replay still shows the seconds before the goal button press. Tap the replay button during the wait to cancel it. With auto-start off, \"Save goal clip without playing\" stores the seconds before the goal press in Saved Replays so you can start it yourself later.")
             }
 
             Section {

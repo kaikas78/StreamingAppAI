@@ -107,6 +107,8 @@ import androidx.core.content.ContextCompat
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -526,6 +528,7 @@ fun StreamingScreen(
                 isLive          = uiState.streamStatus is StreamStatus.Live,
                 isReplaying     = uiState.isReplaying,
                 replayJobActive = uiState.replayJobActive,
+                replayStartsInSeconds = uiState.replayStartsInSeconds,
                 progress        = uiState.replayProgress,
                 onClick         = viewModel::onReplayButtonPressed,
             )
@@ -2777,12 +2780,15 @@ private fun CameraSourceOptionRow(
  *   all"/"play period" queue, including the brief gaps between its clips —
  *   stops it and returns to live immediately instead of waiting it out. See
  *   [StreamingViewModel.onReplayButtonPressed].
+ * - While a delayed goal replay is waiting to start ([replayStartsInSeconds]
+ *   non-null), shows the countdown instead of the icon; tapping cancels it.
  */
 @Composable
 private fun ReplayButton(
     isLive: Boolean,
     isReplaying: Boolean,
     replayJobActive: Boolean,
+    replayStartsInSeconds: Int?,
     progress: Float,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -2807,16 +2813,28 @@ private fun ReplayButton(
             enabled  = isLive,
             modifier = Modifier.size(40.dp)
         ) {
-            Icon(
-                imageVector        = Icons.Default.Replay,
-                contentDescription = if (replayJobActive) "Stop replay and return to live" else "Instant replay",
-                tint               = when {
-                    replayJobActive -> Color(0xFFFF9800)
-                    isLive          -> Color.White
-                    else            -> Color.White.copy(alpha = 0.3f)
-                },
-                modifier = Modifier.size(24.dp)
-            )
+            if (replayStartsInSeconds != null) {
+                Text(
+                    text       = replayStartsInSeconds.toString(),
+                    color      = Color(0xFFFF9800),
+                    fontWeight = FontWeight.Bold,
+                    fontSize   = 18.sp,
+                    modifier   = Modifier.semantics {
+                        contentDescription = "Replay starts in $replayStartsInSeconds seconds, tap to cancel"
+                    }
+                )
+            } else {
+                Icon(
+                    imageVector        = Icons.Default.Replay,
+                    contentDescription = if (replayJobActive) "Stop replay and return to live" else "Instant replay",
+                    tint               = when {
+                        replayJobActive -> Color(0xFFFF9800)
+                        isLive          -> Color.White
+                        else            -> Color.White.copy(alpha = 0.3f)
+                    },
+                    modifier = Modifier.size(24.dp)
+                )
+            }
         }
     }
 }
