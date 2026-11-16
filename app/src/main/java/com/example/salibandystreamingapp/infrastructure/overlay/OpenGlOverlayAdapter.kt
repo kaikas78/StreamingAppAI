@@ -153,6 +153,18 @@ class OpenGlOverlayAdapter @Inject constructor(
         latch.await()  // wait so the caller can immediately query getCameraInputSurface()
     }
 
+    override fun updateVideoRotation(videoRotationDegrees: Int) {
+        // Posted to the GL thread — renderOneFrame() reads oesGeoRotMatrix
+        // there, so this never races a frame mid-draw. Same construction as
+        // doInitialize() step 8.
+        glHandler.post {
+            Matrix.setIdentityM(oesGeoRotMatrix, 0)
+            if (videoRotationDegrees != 0) {
+                Matrix.rotateM(oesGeoRotMatrix, 0, videoRotationDegrees.toFloat(), 0f, 0f, 1f)
+            }
+        }
+    }
+
     override fun getCameraInputSurface(): Surface =
         checkNotNull(cameraInputSurface) {
             "initialize() must be called before getCameraInputSurface()"

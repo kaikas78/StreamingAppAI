@@ -1,6 +1,8 @@
 package com.example.salibandystreamingapp.presentation.streaming
 
 import app.cash.turbine.test
+import android.view.Surface
+import com.example.salibandystreamingapp.domain.model.CameraSource
 import com.example.salibandystreamingapp.domain.model.EncodedPacket
 import com.example.salibandystreamingapp.domain.model.Game
 import com.example.salibandystreamingapp.domain.model.GameId
@@ -32,6 +34,7 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import io.mockk.verifyOrder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -276,5 +279,33 @@ class StreamingViewModelTest {
         assertFalse(viewModel.uiState.value.isReplaying)
         assertFalse(viewModel.uiState.value.replayJobActive)
         verify(atMost = 3) { streamPublisherPort.publish(any()) }
+    }
+
+    @Test
+    fun `switching camera while live re-syncs the stream rotation to the new camera`() = runTest {
+        // Regression: USB camera (0°) → rear camera (90°) mid-stream left the
+        // GL compositor on 0°, so YouTube got a sideways, stretched picture
+        // while the phone preview looked fine.
+        connectionStatusFlow.value = StreamStatus.Live
+        advanceShort()
+        val surface = mockk<Surface>(relaxed = true)
+        viewModel.startCameraPreview(surface)
+        advanceShort()
+
+        every { videoCapturePort.getVideoRotationDegrees() } returns 90
+        viewModel.switchCameraSource(CameraSource.BUILT_IN_BACK)
+        advanceShort()
+
+        verifyOrder {
+            videoCapturePort.setCameraSource(CameraSource.BUILT_IN_BACK)
+            videoCapturePort.startPreview(any<List<Surface>>())
+            overlayRendererPort.updateVideoRotation(90)
+        }
+    }
+
+    /** advanceUntilIdle() can hang on the ViewModel's endless watchdog loops; step a little instead. */
+    private fun advanceShort() {
+        testDispatcher.scheduler.advanceTimeBy(100)
+        testDispatcher.scheduler.runCurrent()
     }
 }

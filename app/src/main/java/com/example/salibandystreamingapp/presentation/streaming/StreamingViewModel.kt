@@ -495,8 +495,7 @@ class StreamingViewModel @Inject constructor(
             // feed. Mirror switchCameraSource()'s restart logic: rebuild the
             // dual-surface pipeline when Live, otherwise preview-only.
             if (_uiState.value.streamStatus is StreamStatus.Live) {
-                val overlayCameraSurface = overlayRendererPort.getCameraInputSurface()
-                videoCapturePort.startPreview(listOf(surface, overlayCameraSurface))
+                startCameraIntoCompositor(surface)
             } else {
                 videoCapturePort.startPreview(surface)  // single surface = preview-only
             }
@@ -567,8 +566,7 @@ class StreamingViewModel @Inject constructor(
                 runCatching {
                     videoCapturePort.stopPreview()
                     if (_uiState.value.streamStatus is StreamStatus.Live) {
-                        val overlayCameraSurface = overlayRendererPort.getCameraInputSurface()
-                        videoCapturePort.startPreview(listOf(surface, overlayCameraSurface))
+                        startCameraIntoCompositor(surface)
                     } else {
                         videoCapturePort.startPreview(surface)
                     }
@@ -583,6 +581,25 @@ class StreamingViewModel @Inject constructor(
 
             refreshAvailableCameras()
         }
+    }
+
+    /**
+     * (Re)opens the camera onto the preview AND the GL compositor's input
+     * surface (the Live pipeline), then re-syncs the compositor's rotation to
+     * whichever camera is now active. Every Live camera restart must go
+     * through here: the compositor's rotation was set once at stream start
+     * for the camera in use then, and different cameras need different
+     * rotations (USB = 0°, typical rear lens = 90°). Without the re-sync,
+     * switching e.g. USB → rear camera mid-stream sent YouTube a picture
+     * turned 90° and stretched while the phone preview still looked fine.
+     *
+     * The rotation is read AFTER startPreview() because that call is where
+     * the capture adapter decides between the USB camera and Camera2.
+     */
+    private fun startCameraIntoCompositor(previewSurface: Surface) {
+        val overlayCameraSurface = overlayRendererPort.getCameraInputSurface()
+        videoCapturePort.startPreview(listOf(previewSurface, overlayCameraSurface))
+        overlayRendererPort.updateVideoRotation(videoCapturePort.getVideoRotationDegrees())
     }
 
     /**
@@ -965,6 +982,11 @@ class StreamingViewModel @Inject constructor(
                             val overlayCameraSurface = overlayRendererPort.getCameraInputSurface()
                             videoCapturePort.stopPreview()
                             videoCapturePort.startPreview(listOf(preview, overlayCameraSurface))
+                            // Re-sync: rotationDegrees above was read before this
+                            // startPreview(), i.e. before the capture adapter
+                            // switched between USB and Camera2 for the current
+                            // source — read it again now that it has.
+                            overlayRendererPort.updateVideoRotation(videoCapturePort.getVideoRotationDegrees())
 
                             // Push the initial scoreboard so it appears from the first frame.
                             val st    = _uiState.value
@@ -2809,8 +2831,7 @@ class StreamingViewModel @Inject constructor(
                 if (surface != null) {
                     runCatching {
                         videoCapturePort.stopPreview()
-                        val overlayCameraSurface = overlayRendererPort.getCameraInputSurface()
-                        videoCapturePort.startPreview(listOf(surface, overlayCameraSurface))
+                        startCameraIntoCompositor(surface)
                     }.onFailure { e ->
                         Log.w("StreamingViewModel", "Camera-restart recovery attempt failed", e)
                     }

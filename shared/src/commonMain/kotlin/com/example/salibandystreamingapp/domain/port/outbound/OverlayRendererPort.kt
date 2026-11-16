@@ -29,6 +29,18 @@ interface OverlayRendererPort {
      */
     fun getCameraInputSurface(): PlatformSurface
 
+    /**
+     * Changes the camera-image rotation set by [initialize] on an
+     * already-running compositor. Must be called whenever the camera feeding
+     * [getCameraInputSurface] changes while streaming (e.g. USB camera →
+     * built-in rear camera): each camera has its own sensor orientation
+     * (USB = 0, a typical rear lens = 90), and keeping the old value streams
+     * the new camera's image sideways and stretched even though the phone's
+     * own preview looks correct. Same value semantics as [initialize]'s
+     * videoRotationDegrees.
+     */
+    fun updateVideoRotation(videoRotationDegrees: Int)
+
     fun updateScoreboard(state: ScoreboardState)
     fun updateAdvertisement(ad: Advertisement?)
     /**
