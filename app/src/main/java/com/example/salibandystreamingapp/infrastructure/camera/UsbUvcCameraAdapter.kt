@@ -6,9 +6,11 @@ import android.util.Log
 import android.view.Surface
 import com.example.salibandystreamingapp.domain.model.CameraOption
 import com.example.salibandystreamingapp.domain.model.CameraSource
+import com.example.salibandystreamingapp.domain.model.EncoderConfig
 import com.example.salibandystreamingapp.domain.model.VideoResolution
 import com.herohan.uvcapp.CameraHelper
 import com.herohan.uvcapp.ICameraHelper
+import com.serenegiant.usb.UVCCamera
 import com.serenegiant.utils.UVCUtils
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -80,6 +82,7 @@ class UsbUvcCameraAdapter @Inject constructor(
 
         override fun onCameraOpen(device: UsbDevice) {
             Log.d(TAG, "USB camera opened: ${device.deviceName}")
+            applyBestCaptureMode()
             isCameraOpen = true
             applyPendingSurfaces()
         }
@@ -115,7 +118,13 @@ class UsbUvcCameraAdapter @Inject constructor(
     /** A [CameraOption] describing the connected USB camera, or null if none is plugged in right now. */
     fun getCameraOption(): CameraOption? =
         if (hasConnectedDevice()) {
-            CameraOption(id = USB_CAMERA_OPTION_ID, source = CameraSource.EXTERNAL, label = "External (USB) camera")
+            CameraOption(
+                id = USB_CAMERA_OPTION_ID,
+                source = CameraSource.EXTERNAL,
+                label = activeModeDescription()
+                    ?.let { "External (USB) camera · $it" }
+                    ?: "External (USB) camera",
+            )
         } else {
             null
         }
@@ -200,6 +209,68 @@ class UsbUvcCameraAdapter @Inject constructor(
             val limits = control.updateZoomAbsoluteLimit() // [min, max, default]
             if (limits == null || limits.size < 2) null else limits[0] to limits[1]
         }.getOrNull()
+    }
+
+    /**
+     * Picks the USB camera's capture mode explicitly instead of leaving it to
+     * the library. Left alone, UVCAndroid opens the camera at the largest
+     * MJPEG size it reports, at whatever frame rate the camera lists as that
+     * size's default, which is not necessarily the stream's 1920×1080 @ 30 fps.
+     * Choosing the mode here makes the external camera's picture as close to
+     * the encoder's own format as the device allows.
+     *
+     * Preference order:
+     * 1. MJPEG over uncompressed (YUYV): uncompressed 1080p doesn't fit USB 2.0
+     *    bandwidth at a usable frame rate, so cameras offer it only at a few fps.
+     * 2. Exactly the encoder resolution (1920×1080).
+     * 3. Otherwise the largest size that is no bigger than the encoder output
+     *    (no point paying USB bandwidth for pixels the stream throws away),
+     *    or, if every size is bigger, the smallest of those.
+     * 4. 30 fps if the mode supports it, else the highest rate up to 30.
+     *
+     * Called from onCameraOpen, before any preview starts. Failures are logged
+     * and leave the library's own choice in place.
+     */
+    private fun applyBestCaptureMode() {
+        val sizes = runCatching { cameraHelper.getSupportedSizeList() }.getOrNull().orEmpty()
+        if (sizes.isEmpty()) return
+        Log.d(TAG, "USB camera modes: $sizes")
+
+        val target = EncoderConfig().resolution
+        val targetFps = EncoderConfig().frameRate
+        val mjpeg = sizes.filter { it.type == UVCCamera.UVC_VS_FRAME_MJPEG }
+        val candidates = mjpeg.ifEmpty { sizes }
+        val targetArea = target.width * target.height
+
+        val chosen = candidates.firstOrNull { it.width == target.width && it.height == target.height }
+            ?: candidates.filter { it.width * it.height <= targetArea }.maxByOrNull { it.width * it.height }
+            ?: candidates.minByOrNull { it.width * it.height }
+            ?: return
+
+        val fpsOptions = (chosen.fpsList.orEmpty() + chosen.fps).filter { it > 0 }.distinct()
+        val chosenFps = when {
+            targetFps in fpsOptions -> targetFps
+            fpsOptions.any { it < targetFps } -> fpsOptions.filter { it < targetFps }.max()
+            fpsOptions.isNotEmpty() -> fpsOptions.min()
+            else -> chosen.fps
+        }
+        val mode = chosen.clone().apply { fps = chosenFps }
+
+        runCatching { cameraHelper.setPreviewSize(mode) }
+            .onSuccess { Log.i(TAG, "USB camera capture mode set to $mode") }
+            .onFailure { e -> Log.w(TAG, "Could not set USB camera mode $mode", e) }
+    }
+
+    /** E.g. "1920×1080 MJPEG 30 fps" for the mode the USB camera is running in, or null if unknown. */
+    private fun activeModeDescription(): String? {
+        if (!isCameraOpen) return null
+        val size = runCatching { cameraHelper.getPreviewSize() }.getOrNull() ?: return null
+        val format = when (size.type) {
+            UVCCamera.UVC_VS_FRAME_MJPEG -> "MJPEG"
+            UVCCamera.UVC_VS_FRAME_UNCOMPRESSED -> "YUYV"
+            else -> "type ${size.type}"
+        }
+        return "${size.width}×${size.height} $format ${size.fps} fps"
     }
 
     private fun applyPendingSurfaces() {
