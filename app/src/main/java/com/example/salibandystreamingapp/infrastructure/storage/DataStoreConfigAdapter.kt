@@ -23,6 +23,7 @@ class DataStoreConfigAdapter @Inject constructor(
         val TORNEOPAL_ENABLED       = booleanPreferencesKey("torneopal_enabled")
         val TORNEOPAL_TEAM_ID       = stringPreferencesKey("torneopal_team_id")
         val EVENT_POLL_INTERVAL_SECS = intPreferencesKey("event_poll_interval_seconds")
+        val CLOCK_SYNC_INTERVAL_SECS = intPreferencesKey("clock_sync_interval_seconds")
         val GOAL_EVENT_MATCH_MAX_ATTEMPTS   = intPreferencesKey("goal_event_match_max_attempts")
         val GOAL_EVENT_MATCH_RETRY_DELAY_SECS = intPreferencesKey("goal_event_match_retry_delay_seconds")
         val GOAL_POLL_MAX_ATTEMPTS    = intPreferencesKey("goal_poll_max_attempts")
@@ -122,6 +123,13 @@ class DataStoreConfigAdapter @Inject constructor(
 
     override suspend fun setEventPollIntervalSeconds(seconds: Int) {
         dataStore.edit { prefs -> prefs[Keys.EVENT_POLL_INTERVAL_SECS] = seconds.coerceIn(10, 120) }
+    }
+
+    override suspend fun getClockSyncIntervalSeconds(): Int =
+        (dataStore.data.first()[Keys.CLOCK_SYNC_INTERVAL_SECS] ?: 5).coerceIn(2, 30)
+
+    override suspend fun setClockSyncIntervalSeconds(seconds: Int) {
+        dataStore.edit { prefs -> prefs[Keys.CLOCK_SYNC_INTERVAL_SECS] = seconds.coerceIn(2, 30) }
     }
 
     // ── Goal scorer/assist lookup reliability ───────────────────────────

@@ -11,6 +11,7 @@ import com.example.salibandystreamingapp.domain.model.Score
 import com.example.salibandystreamingapp.domain.model.Team
 import com.example.salibandystreamingapp.domain.model.TeamId
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.GameDto
+import com.example.salibandystreamingapp.infrastructure.torneopal.dto.LiveScoreDto
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.MatchEventDto
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.MatchDto
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.RosterPlayerDto
@@ -135,6 +136,100 @@ object TorneopalMapper {
             fetchedAt = System.currentTimeMillis()
         )
     }
+
+    /**
+     * Maps Torneopal `getScore` (uncached) into a [Score] carrying the
+     * official clock's running state — see [liveClockSeconds] for how the
+     * time is worked out. Goals/period follow exactly the same rules as
+     * [mapMatchToScore], so switching data source doesn't change them.
+     */
+    fun mapLiveScoreToScore(dto: LiveScoreDto, nowMs: Long = System.currentTimeMillis()): Score {
+        val (homeGoals, awayGoals, period) = when (dto.status) {
+            "Fixture", "Planned" -> Triple(0, 0, Period.NotStarted)
+            "Played", "Walkover" -> Triple(
+                dto.finalScoreA?.toIntOrNull() ?: 0,
+                dto.finalScoreB?.toIntOrNull() ?: 0,
+                Period.Finished
+            )
+            else -> {
+                val periodNumber = dto.livePeriod?.toIntOrNull()?.takeIf { it > 0 }
+                Triple(
+                    dto.liveA?.toIntOrNull() ?: dto.finalScoreA?.toIntOrNull() ?: 0,
+                    dto.liveB?.toIntOrNull() ?: dto.finalScoreB?.toIntOrNull() ?: 0,
+                    if (periodNumber != null) Period.InProgress(periodNumber) else Period.NotStarted
+                )
+            }
+        }
+        val running = dto.liveTimerOn?.trim() == "1"
+        return Score(
+            homeGoals = homeGoals,
+            awayGoals = awayGoals,
+            period = period,
+            gameTimeSeconds = liveClockSeconds(dto, running, nowMs),
+            fetchedAt = nowMs,
+            clockRunning = running && period is Period.InProgress,
+        )
+    }
+
+    /**
+     * Official game-clock value (seconds into the current erä) at [nowMs].
+     *
+     * Base value: `live_time_mmss`, else `live_time` (HH:MM:SS or MM:SS).
+     *
+     * While the timer is running, Torneopal also gives the moment it was last
+     * started (`live_timer_start`, venue local time) and the clock value at
+     * that moment (`live_timer_start_time`). If those are present, the clock
+     * is extrapolated as startValue + (now − startMoment), and the larger of
+     * that and the base value is used — so this is right whether `live_time`
+     * is computed live by the server or frozen at the last timer start (the
+     * docs don't say which). The extrapolation is only trusted when the
+     * elapsed time is plausible (0 s … [MAX_PLAUSIBLE_RUN_SECONDS]); anything
+     * else (e.g. a timezone misread, phone clock badly off) falls back to the
+     * base value.
+     */
+    internal fun liveClockSeconds(dto: LiveScoreDto, running: Boolean, nowMs: Long): Int {
+        val base = parseClockToSeconds(dto.liveTimeMmss) ?: parseClockToSeconds(dto.liveTime) ?: 0
+        if (!running) return base
+        val startValue = parseClockToSeconds(dto.liveTimerStartTime) ?: return base
+        val startMs = parseVenueDateTimeMs(dto.liveTimerStart, dto.venueTimeZoneOffset) ?: return base
+        val elapsedSeconds = (nowMs - startMs) / 1_000L
+        // Small negative tolerance: phone and server clocks are never exactly equal.
+        if (elapsedSeconds < -5 || elapsedSeconds > MAX_PLAUSIBLE_RUN_SECONDS) return base
+        val extrapolated = startValue + elapsedSeconds.coerceAtLeast(0).toInt()
+        return maxOf(base, extrapolated)
+    }
+
+    /** "MM:SS" or "HH:MM:SS" → seconds; null for blank/unparseable. */
+    internal fun parseClockToSeconds(value: String?): Int? {
+        if (value.isNullOrBlank()) return null
+        val parts = value.trim().split(":").map { it.toIntOrNull() ?: return null }
+        return when (parts.size) {
+            2 -> parts[0] * 60 + parts[1]
+            3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
+            else -> null
+        }
+    }
+
+    /**
+     * "yyyy-MM-dd HH:mm:ss" in venue local time → epoch ms. Uses
+     * [offset] ("+02:00") when given, else Europe/Helsinki (Torneopal is a
+     * Finnish service). Null for blank, "0000-00-00 00:00:00" or unparseable.
+     */
+    internal fun parseVenueDateTimeMs(value: String?, offset: String?): Long? {
+        if (value.isNullOrBlank() || value.startsWith("0000")) return null
+        return runCatching {
+            val local = java.time.LocalDateTime.parse(
+                value.trim(), java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+            )
+            val zone: java.time.ZoneId = offset?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let { java.time.ZoneOffset.of(it) }
+                ?: java.time.ZoneId.of("Europe/Helsinki")
+            local.atZone(zone).toInstant().toEpochMilli()
+        }.getOrNull()
+    }
+
+    /** Longest stretch the official timer can plausibly run without a restart (a full erä plus slack). */
+    private const val MAX_PLAUSIBLE_RUN_SECONDS = 30 * 60L
 
     private fun parseMmSsToSeconds(value: String?): Int {
         if (value.isNullOrBlank()) return 0

@@ -38,6 +38,16 @@ interface ConfigurationPort {
      */
     suspend fun getEventPollIntervalSeconds(): Int
     suspend fun setEventPollIntervalSeconds(seconds: Int)
+    /**
+     * How often (seconds, 2–30) the game clock is re-synced from Torneopal's
+     * uncached `getScore` while streaming — a separate, lightweight loop from
+     * [getEventPollIntervalSeconds]'s score/goal/penalty poll, so the clock
+     * (time AND running/stopped state) can follow the official timer closely
+     * without also re-running the heavier goal/penalty checks that often.
+     * Re-read on every tick. Default: 5.
+     */
+    suspend fun getClockSyncIntervalSeconds(): Int
+    suspend fun setClockSyncIntervalSeconds(seconds: Int)
 
     // ── Goal scorer/assist lookup reliability ───────────────────────────
     /**

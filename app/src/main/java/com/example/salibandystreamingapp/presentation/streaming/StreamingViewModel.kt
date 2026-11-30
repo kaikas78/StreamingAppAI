@@ -43,6 +43,7 @@ import com.example.salibandystreamingapp.infrastructure.streaming.ReplayBuffer
 import com.example.salibandystreamingapp.presentation.streaming.GoalSelectionStep
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineScope
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
@@ -1087,7 +1088,10 @@ class StreamingViewModel @Inject constructor(
                         .catch { }
                         .launchIn(sessionScope)
 
-                    if (_uiState.value.torneopalEnabled) startScoreSync(game, sessionScope)
+                    if (_uiState.value.torneopalEnabled) {
+                        startScoreSync(game, sessionScope)
+                        startClockSync(sessionScope)
+                    }
                 }
                 .onFailure { error ->
                     _uiState.update {
@@ -1141,6 +1145,7 @@ class StreamingViewModel @Inject constructor(
                     session            = null,
                     isReplaying        = false,
                     replayJobActive    = false,
+                    stopReplayConfirmationVisible = false,
                     clockRunning       = false,
                     pendingScoreIsHome = null,
                 )
@@ -1767,17 +1772,32 @@ class StreamingViewModel @Inject constructor(
 
     /**
      * Bound to the main replay button: starts a fresh instant replay, or —
-     * while a replay (single clip, or an in-progress "play all"/"play
-     * period" queue) is already playing — stops it and returns to live
-     * instead. The same toggle-on-second-tap pattern the ⚽ button uses for
+     * while a replay (single clip, an in-progress "play all"/"play period"
+     * queue, or a delayed goal replay counting down) is active — asks for
+     * confirmation before stopping it and returning to live
+     * ([confirmStopReplay] / [dismissStopReplayConfirmation]). The same toggle-on-second-tap pattern the ⚽ button uses for
      * its scorer/assist poll (see [toggleGoalDetailPoll]).
      */
     fun onReplayButtonPressed() {
         if (_uiState.value.replayJobActive) {
-            stopReplayAndReturnToLive()
+            // Don't cut a replay short on a single (possibly accidental) tap —
+            // ask first. The replay keeps playing while the dialog is open,
+            // and the dialog closes by itself if the replay ends meanwhile.
+            _uiState.update { it.copy(stopReplayConfirmationVisible = true) }
         } else {
             triggerReplay()
         }
+    }
+
+    /** "Stop replay" in the confirmation dialog opened by [onReplayButtonPressed]. */
+    fun confirmStopReplay() {
+        _uiState.update { it.copy(stopReplayConfirmationVisible = false) }
+        stopReplayAndReturnToLive()
+    }
+
+    /** "Keep playing" / dismiss in the confirmation dialog — the replay just continues. */
+    fun dismissStopReplayConfirmation() {
+        _uiState.update { it.copy(stopReplayConfirmationVisible = false) }
     }
 
     /**
@@ -1884,7 +1904,7 @@ class StreamingViewModel @Inject constructor(
                 // trimming needed, so cap far beyond its real length.
                 playPacketsLiveInternal(videoPackets, capUs = Long.MAX_VALUE)
             } finally {
-                if (generation == replayJobGeneration) _uiState.update { it.copy(replayJobActive = false) }
+                if (generation == replayJobGeneration) _uiState.update { it.copy(replayJobActive = false, stopReplayConfirmationVisible = false) }
             }
         }
     }
@@ -1949,7 +1969,7 @@ class StreamingViewModel @Inject constructor(
                     playPacketsLiveInternal(videoPackets, capUs = Long.MAX_VALUE)
                 }
             } finally {
-                if (generation == replayJobGeneration) _uiState.update { it.copy(replayJobActive = false) }
+                if (generation == replayJobGeneration) _uiState.update { it.copy(replayJobActive = false, stopReplayConfirmationVisible = false) }
             }
         }
     }
@@ -1966,7 +1986,7 @@ class StreamingViewModel @Inject constructor(
                 playPacketsLiveInternal(videoPackets, capUs)
             } finally {
                 if (generation == replayJobGeneration) {
-                    _uiState.update { it.copy(replayJobActive = false, replayStartsInSeconds = null) }
+                    _uiState.update { it.copy(replayJobActive = false, replayStartsInSeconds = null, stopReplayConfirmationVisible = false) }
                 }
             }
         }
@@ -2461,7 +2481,19 @@ class StreamingViewModel @Inject constructor(
                 // only if due for a correction (see maybeApplyClockCorrection)
                 // — otherwise keep whatever the locally-ticking clock already
                 // has, so it doesn't visibly jump on every poll tick.
-                val mergedScore = maybeApplyClockCorrection(newScore, previousScore)
+                val mergedScore = if (newScore.clockRunning != null) {
+                    // Fresh official clock (getScore): let applyOfficialClock
+                    // set time/period/running exactly, then take goals etc.
+                    // from this poll on top of whatever clock that left.
+                    applyOfficialClock(newScore)
+                    val clockNow = _uiState.value.currentScore
+                    newScore.copy(
+                        period          = clockNow?.period ?: newScore.period,
+                        gameTimeSeconds = clockNow?.gameTimeSeconds ?: newScore.gameTimeSeconds,
+                    )
+                } else {
+                    maybeApplyClockCorrection(newScore, previousScore)
+                }
                 _uiState.update { it.copy(currentScore = mergedScore) }
                 // Use the CURRENT game from uiState, not the [game] this sync
                 // loop was launched with: the operator may have corrected a
@@ -2485,7 +2517,8 @@ class StreamingViewModel @Inject constructor(
                 // wait for an update that reports real elapsed time (> 0) for
                 // that period before auto-starting the local clock — otherwise
                 // it would tick ahead of a game that hasn't restarted yet.
-                if (mergedScore.period is Period.InProgress &&
+                if (newScore.clockRunning == null && // official running state unknown — heuristic start
+                    mergedScore.period is Period.InProgress &&
                     mergedScore.gameTimeSeconds > 0 &&
                     !_uiState.value.clockRunning &&
                     !_uiState.value.clockPausedForGoal &&
@@ -2524,6 +2557,95 @@ class StreamingViewModel @Inject constructor(
             }
             .catch { }
             .launchIn(scope)
+    }
+
+    /**
+     * Fast game-clock sync loop, alongside [startScoreSync]: every
+     * [ConfigurationPort.getClockSyncIntervalSeconds] (default 5 s) fetches
+     * Torneopal's uncached `getScore` and lets [applyOfficialClock] follow
+     * the official timer — both its value and whether it is running.
+     *
+     * Why: the clock used to come only from `getMatches`, which Torneopal
+     * caches for up to a minute, every 30 s, and could only ever move the
+     * local clock forward. Between goals the local clock simply ticked on
+     * its own, kept running through every stoppage the scorekeeper paused
+     * for, and was never pulled back — so it drifted ahead until the next
+     * event happened to refresh Torneopal's cached data.
+     *
+     * Skipped while Torneopal is off, either manual override is on, or the
+     * stream isn't live. If `getScore` isn't available (adapter falls back
+     * to `getMatches`, clockRunning == null) this loop changes nothing and
+     * the old behaviour in [startScoreSync] remains.
+     */
+    private fun startClockSync(scope: CoroutineScope) {
+        scope.launch {
+            while (true) {
+                delay(configurationPort.getClockSyncIntervalSeconds().coerceIn(2, 30) * 1_000L)
+                val state = _uiState.value
+                if (!state.torneopalEnabled ||
+                    state.manualScoreOverrideEnabled ||
+                    state.manualClockOverrideEnabled ||
+                    state.streamStatus !is StreamStatus.Live
+                ) continue
+                val game = state.game ?: continue
+                val fresh = runCatching { syncScoreUseCase.fetchOnce(game.id) }.getOrNull()?.getOrNull() ?: continue
+                applyOfficialClock(fresh)
+            }
+        }
+    }
+
+    /**
+     * Makes the local game clock follow the official Torneopal timer reported
+     * in [fresh] (only when [Score.clockRunning] is known, i.e. it came from
+     * uncached `getScore`):
+     * - Time and erä are set to the official values whenever they differ by
+     *   [CLOCK_RESYNC_THRESHOLD_SECONDS] or more — in EITHER direction. The
+     *   old forward-only rule protected against stale cached data; this data
+     *   is fresh, and a local clock that ran on through a stoppage has to be
+     *   pulled back. Smaller differences are left alone so the display
+     *   doesn't twitch every few seconds.
+     * - The local clock starts when the official one runs and stops when it
+     *   stops — so it pauses with the scorekeeper's clock instead of ticking
+     *   through stoppages.
+     *
+     * Respected exceptions: manual score/clock override (no changes at all),
+     * an operator pause (no changes until the operator starts the clock
+     * again), and a goal pause (resumes only through
+     * [maybeResumeClockAfterGoal], i.e. once the official time has moved past
+     * the moment of the goal).
+     */
+    private fun applyOfficialClock(fresh: Score) {
+        val running = fresh.clockRunning ?: return
+        val state = _uiState.value
+        if (state.manualScoreOverrideEnabled || state.manualClockOverrideEnabled || state.clockOperatorPaused) return
+        if (state.currentScore == null) return
+
+        maybeResumeClockAfterGoal(fresh)
+
+        val latest = _uiState.value.currentScore ?: return
+        val periodChanged = fresh.period != latest.period
+        val drift = fresh.gameTimeSeconds - latest.gameTimeSeconds
+        Log.d(
+            "ClockSync",
+            "official: period=${fresh.period} time=${fresh.gameTimeSeconds}s running=$running | " +
+                "local: period=${latest.period} time=${latest.gameTimeSeconds}s running=${_uiState.value.clockRunning} drift=${drift}s"
+        )
+        if (periodChanged || abs(drift) >= CLOCK_RESYNC_THRESHOLD_SECONDS) {
+            val corrected = latest.copy(
+                period          = fresh.period,
+                gameTimeSeconds = fresh.gameTimeSeconds,
+                fetchedAt       = System.currentTimeMillis(),
+            )
+            _uiState.update { it.copy(currentScore = corrected) }
+            _uiState.value.game?.let { pushScoreboardOverlay(it, corrected) }
+        }
+
+        val now = _uiState.value
+        if (running) {
+            if (!now.clockRunning && !now.clockPausedForGoal) startClock()
+        } else if (now.clockRunning) {
+            stopClock()
+        }
     }
 
     /**
@@ -2969,6 +3091,9 @@ class StreamingViewModel @Inject constructor(
     }
 
     companion object {
+        /** See [applyOfficialClock] — smaller local-vs-official differences are left alone. */
+        private const val CLOCK_RESYNC_THRESHOLD_SECONDS = 2
+
         private const val LIVE_TRANSITION_INITIAL_DELAY_MS  =  5_000L   // wait after RTMP connect
         private const val LIVE_TRANSITION_RETRY_INTERVAL_MS =  5_000L   // first retry interval
         private const val LIVE_TRANSITION_MAX_INTERVAL_MS   = 20_000L   // cap on back-off

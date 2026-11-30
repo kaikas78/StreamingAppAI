@@ -266,6 +266,24 @@ struct StreamingView: View {
         }
         .disabled(viewModel.status != .live)
         .opacity(viewModel.status == .live ? 1 : 0.35)
+        // Attached here rather than next to the screen's error alert: two
+        // `.alert`s on the same view can shadow each other in SwiftUI.
+        .alert(
+            viewModel.replayStartsInSeconds != nil ? "Cancel replay?" : "Stop replay?",
+            isPresented: Binding(
+                get: { viewModel.stopReplayConfirmationVisible },
+                set: { isPresented in if !isPresented { viewModel.dismissStopReplayConfirmation() } }
+            )
+        ) {
+            Button(viewModel.replayStartsInSeconds != nil ? "Cancel replay" : "Stop replay", role: .destructive) {
+                viewModel.confirmStopReplay()
+            }
+            Button("Keep playing", role: .cancel) { viewModel.dismissStopReplayConfirmation() }
+        } message: {
+            Text(viewModel.replayStartsInSeconds != nil
+                 ? "Cancel the upcoming replay? The live stream continues."
+                 : "Stop the replay and go back to the live picture?")
+        }
     }
 
     /// Long-press to open the Saved Replays panel — a lighter-weight

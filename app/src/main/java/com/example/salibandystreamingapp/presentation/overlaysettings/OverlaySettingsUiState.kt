@@ -14,6 +14,8 @@ data class OverlaySettingsUiState(
     val saveGoalReplayWithoutPlaying: Boolean = false,
     /** See ConfigurationPort.getEventPollIntervalSeconds — Torneopal score/goal poll interval (10-120s). */
     val eventPollIntervalSeconds: Int = 30,
+    /** See ConfigurationPort.getClockSyncIntervalSeconds — official-clock sync from Torneopal (2-30s). */
+    val clockSyncIntervalSeconds: Int = 5,
     /** See ConfigurationPort.getGoalEventMatchMaxAttempts (1-10). */
     val goalEventMatchMaxAttempts: Int = 4,
     /** See ConfigurationPort.getGoalEventMatchRetryDelaySeconds (1-15s). */

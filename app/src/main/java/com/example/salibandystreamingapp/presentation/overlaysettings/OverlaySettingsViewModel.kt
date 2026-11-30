@@ -42,6 +42,7 @@ class OverlaySettingsViewModel @Inject constructor(
             val goalReplayDelaySeconds = configurationPort.getGoalReplayDelaySeconds()
             val saveGoalReplayWithoutPlaying = configurationPort.isSaveGoalReplayWithoutPlayingEnabled()
             val eventPollIntervalSeconds = configurationPort.getEventPollIntervalSeconds()
+            val clockSyncIntervalSeconds = configurationPort.getClockSyncIntervalSeconds()
             val goalEventMatchMaxAttempts = configurationPort.getGoalEventMatchMaxAttempts()
             val goalEventMatchRetryDelaySeconds = configurationPort.getGoalEventMatchRetryDelaySeconds()
             val goalPollMaxAttempts = configurationPort.getGoalPollMaxAttempts()
@@ -56,6 +57,7 @@ class OverlaySettingsViewModel @Inject constructor(
                             goalReplayDelaySeconds = goalReplayDelaySeconds,
                             saveGoalReplayWithoutPlaying = saveGoalReplayWithoutPlaying,
                             eventPollIntervalSeconds = eventPollIntervalSeconds,
+                            clockSyncIntervalSeconds = clockSyncIntervalSeconds,
                             goalEventMatchMaxAttempts = goalEventMatchMaxAttempts,
                             goalEventMatchRetryDelaySeconds = goalEventMatchRetryDelaySeconds,
                             goalPollMaxAttempts = goalPollMaxAttempts,
@@ -72,6 +74,7 @@ class OverlaySettingsViewModel @Inject constructor(
                             goalReplayDelaySeconds = goalReplayDelaySeconds,
                             saveGoalReplayWithoutPlaying = saveGoalReplayWithoutPlaying,
                             eventPollIntervalSeconds = eventPollIntervalSeconds,
+                            clockSyncIntervalSeconds = clockSyncIntervalSeconds,
                             goalEventMatchMaxAttempts = goalEventMatchMaxAttempts,
                             goalEventMatchRetryDelaySeconds = goalEventMatchRetryDelaySeconds,
                             goalPollMaxAttempts = goalPollMaxAttempts,
@@ -145,6 +148,15 @@ class OverlaySettingsViewModel @Inject constructor(
      * since there's no lightweight score-like signal Torneopal exposes for
      * "a new penalty happened" the way a goal shows up as a score change.
      */
+    /** Clamped 2-30s; re-read by StreamingViewModel's clock-sync loop on every tick. */
+    fun setClockSyncIntervalSeconds(seconds: Int) {
+        val clamped = seconds.coerceIn(2, 30)
+        viewModelScope.launch {
+            configurationPort.setClockSyncIntervalSeconds(clamped)
+            _uiState.update { it.copy(clockSyncIntervalSeconds = clamped) }
+        }
+    }
+
     fun setEventPollIntervalSeconds(seconds: Int) {
         val clamped = seconds.coerceIn(10, 120)
         viewModelScope.launch {

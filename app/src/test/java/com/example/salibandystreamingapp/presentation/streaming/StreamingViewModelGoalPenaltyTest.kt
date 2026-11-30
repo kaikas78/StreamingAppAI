@@ -978,4 +978,58 @@ class StreamingViewModelGoalPenaltyTest {
             verify { overlayRendererPort.updateGoalBanner(null, any()) }
         }
     }
+
+    // ══════════════════════════════════════════════════════════════════════
+    // OFFICIAL CLOCK SYNC (Torneopal getScore: time + running state)
+    // ══════════════════════════════════════════════════════════════════════
+
+    @Nested
+    inner class OfficialClockSync {
+        private fun official(time: Int, running: Boolean, period: Int = 1) =
+            Score(0, 0, Period.InProgress(period), time, 0L, clockRunning = running)
+
+        @Test
+        fun `local clock starts and stops with the official timer and is pulled back`() = runTest {
+            loadGame()
+            startStreaming()
+
+            tick(official(100, running = true))
+            assertTrue(state.clockRunning)
+            assertEquals(100, state.currentScore?.gameTimeSeconds)
+
+            advance(10_000) // local clock ticks on to ~110
+            // Scorekeeper stopped the clock at 1:44 — the local clock must
+            // stop and come back, not keep the ~6 s it ran past the stoppage.
+            tick(official(104, running = false))
+            assertFalse(state.clockRunning)
+            assertEquals(104, state.currentScore?.gameTimeSeconds)
+
+            tick(official(104, running = true))
+            assertTrue(state.clockRunning)
+        }
+
+        @Test
+        fun `differences under the threshold are left alone`() = runTest {
+            loadGame()
+            startStreaming()
+            tick(official(100, running = true))
+            advance(5_000) // local ~105
+            val local = state.currentScore!!.gameTimeSeconds
+            tick(official(local + 1, running = true))
+            assertEquals(local, state.currentScore?.gameTimeSeconds)
+        }
+
+        @Test
+        fun `an operator pause is not overridden by a running official timer`() = runTest {
+            loadGame()
+            startStreaming()
+            tick(official(100, running = true))
+            viewModel.toggleClock() // operator pauses
+            assertFalse(state.clockRunning)
+
+            tick(official(200, running = true))
+            assertFalse(state.clockRunning)
+            assertEquals(100, state.currentScore?.gameTimeSeconds)
+        }
+    }
 }

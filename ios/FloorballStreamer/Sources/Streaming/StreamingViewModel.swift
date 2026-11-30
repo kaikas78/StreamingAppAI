@@ -138,6 +138,11 @@ final class StreamingViewModel: ObservableObject {
     /// wait, so tapping the replay button cancels it. Mirrors
     /// `StreamingUiState.replayStartsInSeconds` on Android.
     @Published private(set) var replayStartsInSeconds: Int?
+    /// True while the "stop replay and return to live?" confirmation is
+    /// shown — opened by tapping the replay button during an active replay,
+    /// closed automatically if the replay ends first. Mirrors
+    /// `StreamingUiState.stopReplayConfirmationVisible` on Android.
+    @Published private(set) var stopReplayConfirmationVisible = false
     @Published private(set) var savedReplays: [SavedReplay] = []
     @Published var savedReplaysExpanded = false
 
@@ -306,6 +311,7 @@ final class StreamingViewModel: ObservableObject {
         replayProgress = 0
         replayJobActive = false
         replayStartsInSeconds = nil
+        stopReplayConfirmationVisible = false
         coordinator.stopStream()
         coordinator.startPreview() // resume idle preview, matching Android's "camera preview restarts" behavior
     }
@@ -885,15 +891,28 @@ final class StreamingViewModel: ObservableObject {
     var replayDurationSeconds: Int { configStore.replayDurationSeconds() }
 
     /// Bound to the main replay button: starts a fresh instant replay, or —
-    /// while a replay (single clip, or an in-progress "play all"/"play
-    /// period" queue) is already playing — stops it and returns to live
-    /// instead. Mirrors `onReplayButtonPressed` in StreamingViewModel.kt.
+    /// while a replay (single clip, an in-progress "play all"/"play period"
+    /// queue, or a delayed goal replay counting down) is active — asks for
+    /// confirmation before stopping it and returning to live. The replay
+    /// keeps playing while the question is open. Mirrors
+    /// `onReplayButtonPressed` in StreamingViewModel.kt.
     func onReplayButtonPressed() {
         if replayJobActive {
-            stopReplayAndReturnToLive()
+            stopReplayConfirmationVisible = true
         } else {
             triggerReplay()
         }
+    }
+
+    /// "Stop replay" in the confirmation opened by `onReplayButtonPressed`.
+    func confirmStopReplay() {
+        stopReplayConfirmationVisible = false
+        stopReplayAndReturnToLive()
+    }
+
+    /// "Keep playing" / dismiss — the replay just continues.
+    func dismissStopReplayConfirmation() {
+        stopReplayConfirmationVisible = false
     }
 
     /// Stops any in-progress replay and hands control back to the live
@@ -972,7 +991,12 @@ final class StreamingViewModel: ObservableObject {
         let generation = replayJobGeneration
         replayTask = Task { [weak self] in
             guard let self else { return }
-            defer { if generation == self.replayJobGeneration { self.replayJobActive = false } }
+            defer {
+                if generation == self.replayJobGeneration {
+                    self.replayJobActive = false
+                    self.stopReplayConfirmationVisible = false
+                }
+            }
             let result = await self.replayStore.loadReplayFrames(replay)
             guard case .success(let sampleBuffers) = result, !sampleBuffers.isEmpty else {
                 self.errorMessage = "Could not load saved replay \"\(replay.label)\"."
@@ -1035,7 +1059,12 @@ final class StreamingViewModel: ObservableObject {
         let generation = replayJobGeneration
         replayTask = Task { [weak self] in
             guard let self else { return }
-            defer { if generation == self.replayJobGeneration { self.replayJobActive = false } }
+            defer {
+                if generation == self.replayJobGeneration {
+                    self.replayJobActive = false
+                    self.stopReplayConfirmationVisible = false
+                }
+            }
             for replay in queue {
                 // Checked before starting each clip so a stop pressed
                 // during the brief post-clip badge delay (see
@@ -1063,7 +1092,12 @@ final class StreamingViewModel: ObservableObject {
         let generation = replayJobGeneration
         replayTask = Task { [weak self] in
             guard let self else { return }
-            defer { if generation == self.replayJobGeneration { self.replayJobActive = false } }
+            defer {
+                if generation == self.replayJobGeneration {
+                    self.replayJobActive = false
+                    self.stopReplayConfirmationVisible = false
+                }
+            }
             if startDelaySeconds > 0 {
                 guard await self.awaitReplayStartDelay(seconds: startDelaySeconds) else { return }
             }

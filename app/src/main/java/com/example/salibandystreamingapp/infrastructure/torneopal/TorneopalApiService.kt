@@ -1,6 +1,7 @@
 package com.example.salibandystreamingapp.infrastructure.torneopal
 
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.GameDto
+import com.example.salibandystreamingapp.infrastructure.torneopal.dto.LiveScoreResponse
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.MatchDetailResponse
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.MatchesResponse
 import com.example.salibandystreamingapp.infrastructure.torneopal.dto.ScoreDto
@@ -40,6 +41,15 @@ interface TorneopalApiService {
      */
     @GET("getMatch")
     suspend fun getMatch(@Query("match_id") matchId: String): MatchDetailResponse?
+
+    /**
+     * Live score + official game clock for one match. Documented as never
+     * cached and pollable up to once per second — unlike [getMatches], which
+     * Torneopal caches for up to a minute (the cause of the scoreboard clock
+     * drifting between goals). See [LiveScoreResponse].
+     */
+    @GET("getScore")
+    suspend fun getScore(@Query("match_id") matchId: String): LiveScoreResponse?
 
     /**
      * Returns a team's full player history (not just the current roster —

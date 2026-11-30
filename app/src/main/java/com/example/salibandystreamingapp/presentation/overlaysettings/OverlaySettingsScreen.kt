@@ -233,6 +233,29 @@ fun OverlaySettingsScreen(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth(0.6f)
                 )
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    "Game clock sync: how often the scoreboard clock is checked against " +
+                        "the official Torneopal timer, including whether it is running or " +
+                        "stopped. Uses a light, uncached request, so short intervals are fine.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                var clockSyncText by remember(uiState.clockSyncIntervalSeconds) {
+                    mutableStateOf(uiState.clockSyncIntervalSeconds.toString())
+                }
+                OutlinedTextField(
+                    value = clockSyncText,
+                    onValueChange = { text ->
+                        clockSyncText = text
+                        text.toIntOrNull()?.let { viewModel.setClockSyncIntervalSeconds(it) }
+                    },
+                    label = { Text("Clock sync interval (seconds, 2-30)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(0.6f)
+                )
                 Spacer(Modifier.height(16.dp))
                 HorizontalDivider()
                 Spacer(Modifier.height(16.dp))

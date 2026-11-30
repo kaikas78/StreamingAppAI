@@ -260,7 +260,7 @@ class StreamingViewModelTest {
     }
 
     @Test
-    fun `onReplayButtonPressed stops an active replay instead of starting a new one`() = runTest {
+    fun `onReplayButtonPressed during a replay asks for confirmation, and confirming stops it`() = runTest {
         connectionStatusFlow.value = StreamStatus.Live
         testDispatcher.scheduler.advanceUntilIdle()
         coEvery { replayStoragePort.loadReplayPackets(samplePeriod1Replay) } returns
@@ -271,10 +271,16 @@ class StreamingViewModelTest {
         testDispatcher.scheduler.runCurrent()
         assertTrue(viewModel.uiState.value.replayJobActive)
 
-        // Same button, pressed again mid-playback — should stop, not trigger a
-        // second instant replay.
+        // Same button, pressed again mid-playback — asks first; the replay
+        // keeps going until confirmed (and never starts a second replay).
         viewModel.onReplayButtonPressed()
+        testDispatcher.scheduler.runCurrent()
+        assertTrue(viewModel.uiState.value.stopReplayConfirmationVisible)
+        assertTrue(viewModel.uiState.value.replayJobActive)
+
+        viewModel.confirmStopReplay()
         testDispatcher.scheduler.advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.stopReplayConfirmationVisible)
 
         assertFalse(viewModel.uiState.value.isReplaying)
         assertFalse(viewModel.uiState.value.replayJobActive)
@@ -301,6 +307,28 @@ class StreamingViewModelTest {
             videoCapturePort.startPreview(any<List<Surface>>())
             overlayRendererPort.updateVideoRotation(90)
         }
+    }
+
+    @Test
+    fun `dismissing the stop-replay confirmation keeps the replay playing`() = runTest {
+        connectionStatusFlow.value = StreamStatus.Live
+        testDispatcher.scheduler.advanceUntilIdle()
+        coEvery { replayStoragePort.loadReplayPackets(samplePeriod1Replay) } returns
+            Result.success(fivePacketClip)
+
+        viewModel.playSavedReplay(samplePeriod1Replay)
+        testDispatcher.scheduler.advanceTimeBy(150)
+        testDispatcher.scheduler.runCurrent()
+
+        viewModel.onReplayButtonPressed()
+        testDispatcher.scheduler.runCurrent()
+        viewModel.dismissStopReplayConfirmation()
+        testDispatcher.scheduler.advanceTimeBy(100)
+        testDispatcher.scheduler.runCurrent()
+
+        assertFalse(viewModel.uiState.value.stopReplayConfirmationVisible)
+        assertTrue(viewModel.uiState.value.replayJobActive)
+        assertTrue(viewModel.uiState.value.isReplaying)
     }
 
     /** advanceUntilIdle() can hang on the ViewModel's endless watchdog loops; step a little instead. */

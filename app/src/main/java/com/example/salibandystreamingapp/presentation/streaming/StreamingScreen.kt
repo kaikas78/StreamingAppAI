@@ -806,6 +806,33 @@ fun StreamingScreen(
             )
         }
 
+        // ── Stop replay confirmation dialog ──────────────────────────────────
+        // Tapping the replay button during a replay asks first instead of
+        // cutting straight back to live. The replay keeps playing meanwhile;
+        // the ViewModel closes this by itself if the replay ends first.
+        if (uiState.stopReplayConfirmationVisible) {
+            val pending = uiState.replayStartsInSeconds != null
+            AlertDialog(
+                onDismissRequest = viewModel::dismissStopReplayConfirmation,
+                title = { Text(if (pending) "Peru uusinta?" else "Lopeta uusinta?") },
+                text  = {
+                    Text(
+                        if (pending) "Haluatko varmasti perua tulossa olevan uusinnan? Suora lähetys jatkuu."
+                        else "Haluatko varmasti lopettaa uusinnan ja palata suoraan lähetykseen?"
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = viewModel::confirmStopReplay,
+                        colors  = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935))
+                    ) { Text(if (pending) "Peru uusinta" else "Lopeta uusinta") }
+                },
+                dismissButton = {
+                    TextButton(onClick = viewModel::dismissStopReplayConfirmation) { Text("Jatka uusintaa") }
+                }
+            )
+        }
+
         // ── YouTube connection problem alert ─────────────────────────────────
         // Modal and requires a tap to dismiss — unlike the snackbar above, this
         // can't be missed while looking at the game instead of the phone.

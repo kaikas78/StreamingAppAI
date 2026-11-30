@@ -169,6 +169,12 @@ data class StreamingUiState(
      * tapping the replay button cancels the pending replay.
      */
     val replayStartsInSeconds: Int? = null,
+    /**
+     * True while the "stop replay and return to live?" confirmation is open —
+     * shown when the replay button is tapped during an active replay. Cleared
+     * automatically when the replay ends on its own.
+     */
+    val stopReplayConfirmationVisible: Boolean = false,
     val replayProgress: Float = 0f,
     val replayDurationSeconds: Int = 10,
     /** Replays auto-saved to their own file this session, most recent first. */

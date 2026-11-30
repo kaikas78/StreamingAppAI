@@ -1,5 +1,6 @@
 package com.example.salibandystreamingapp.infrastructure.torneopal
 
+import android.util.Log
 import com.example.salibandystreamingapp.domain.model.Game
 import com.example.salibandystreamingapp.domain.model.GameId
 import com.example.salibandystreamingapp.domain.model.GoalEvent
@@ -80,6 +81,26 @@ class TorneopalApiAdapter @Inject constructor(
         // allMatchesForTeam() — that cache is up to 5 minutes stale, which is
         // fine for browsing days but not for a scoreboard that's supposed to
         // update every 30 seconds during a live game.
+        // Preferred source: getScore — uncached and carries the official
+        // clock's running state (see TorneopalApiService.getScore). getMatches
+        // below is cached by Torneopal for up to a minute, which is why the
+        // scoreboard clock used to drift between goals. Falls back to it if
+        // getScore fails (e.g. the api_key isn't authorised for it).
+        val live = runCatching { apiService.getScore(gameId.value)?.score }
+            .onFailure { e -> Log.w("ClockSync", "getScore failed, falling back to getMatches: ${e.message}") }
+            .getOrNull()
+        if (live != null) {
+            val score = TorneopalMapper.mapLiveScoreToScore(live)
+            Log.d(
+                "ClockSync",
+                "getScore: status=${live.status} period=${live.livePeriod} live_time=${live.liveTime} " +
+                    "mmss=${live.liveTimeMmss} timer_on=${live.liveTimerOn} timer_start=${live.liveTimerStart} " +
+                    "timer_start_time=${live.liveTimerStartTime} tz=${live.venueTimeZoneOffset} " +
+                    "-> ${score.gameTimeSeconds}s running=${score.clockRunning}"
+            )
+            return Result.success(score)
+        }
+
         val teamId = configurationPort.getTorneopalTeamId()
         if (teamId.isNullOrBlank()) {
             return Result.failure(
