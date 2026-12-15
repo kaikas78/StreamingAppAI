@@ -1,6 +1,7 @@
 package com.example.salibandystreamingapp.presentation.panorama
 
 import androidx.lifecycle.ViewModel
+import com.example.salibandystreamingapp.domain.panorama.FollowTuning
 import com.example.salibandystreamingapp.domain.panorama.PanoramaParams
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.StateFlow
@@ -18,4 +19,6 @@ class PanoramaViewModel @Inject constructor(
     fun aimAt(panoramaX: Float) = session.aimAt(panoramaX)
     fun previewParams(params: PanoramaParams) = session.updateParams(params, persist = false)
     fun commitParams() = session.updateParams(session.state.value.params, persist = true)
+    fun previewTuning(tuning: FollowTuning) = session.updateTuning(tuning, persist = false)
+    fun commitTuning() = session.updateTuning(session.state.value.tuning, persist = true)
 }

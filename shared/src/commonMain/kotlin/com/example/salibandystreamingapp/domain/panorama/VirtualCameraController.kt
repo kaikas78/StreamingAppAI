@@ -15,20 +15,25 @@ import kotlin.math.abs
  * Pure logic; time is passed in so it is fully unit-testable. Not thread-safe —
  * call from one coroutine.
  */
-class VirtualCameraController(private val config: Config = Config()) {
+class VirtualCameraController(config: Config = Config()) {
+
+    /** Swap at runtime (e.g. from [FollowTuning]); takes effect on the next [update]. */
+    var config: Config = config
 
     data class Config(
         /** Dead zone half-width as a fraction of the current crop width. */
-        val deadZoneFraction: Float = 0.12f,
+        val deadZoneFraction: Float = 0.06f,
         /** Relative width change below which zoom stays put. */
-        val zoomDeadZone: Float = 0.15f,
-        val smoothTimeSec: Float = 0.7f,
+        val zoomDeadZone: Float = 0.12f,
+        val smoothTimeSec: Float = 0.35f,
         /** Panorama widths per second. */
-        val maxPanSpeed: Float = 0.45f,
+        val maxPanSpeed: Float = 1.0f,
         /** Crop-width fraction per second. */
-        val maxZoomSpeed: Float = 0.30f,
-        val minWidth: Float = 0.30f,
-        val maxWidth: Float = 0.95f,
+        val maxZoomSpeed: Float = 0.40f,
+        /** Narrowest crop (most zoom). Kept wide so most players stay in view. */
+        val minWidth: Float = 0.50f,
+        /** Widest crop; PanoramaGeometry.fitRect further limits it to the panorama height. */
+        val maxWidth: Float = 1.0f,
         val manualHoldSec: Float = 5f,
         /** Vertical centre of the crop (court is usually slightly below the image centre). */
         val centerY: Float = 0.55f,

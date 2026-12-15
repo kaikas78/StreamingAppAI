@@ -710,9 +710,9 @@ class OpenGlOverlayAdapter @Inject constructor(
             replayUploaded = true
         }
 
-        // Panorama analysis snapshot (every 3rd frame, only if someone listens).
+        // Panorama analysis snapshot (every 2nd frame ≈ 15 fps, only if someone listens).
         frameCounter++
-        if (panoramaEnabled && analysisFbo != 0 && frameCounter % 3L == 0L &&
+        if (panoramaEnabled && analysisFbo != 0 && frameCounter % 2L == 0L &&
             _analysisFrames.subscriptionCount.value > 0
         ) {
             renderAnalysisSnapshot()

@@ -1,18 +1,35 @@
 package com.example.salibandystreamingapp.domain.panorama
 
+import kotlin.math.abs
+
 /**
- * Decides where the play is, in priority order:
- *  1. **Ball** — best ball detection on the court; held for [Config.ballHoldMs]
- *     after it was last seen (the ball is often hidden by sticks and legs).
- *  2. **Players** — median x of on-court people (feet inside the court band, so
- *     spectators and the bench above the boards are ignored), lightly blended
- *     with the motion centroid. Crop width follows the players' spread.
- *  3. **Motion** — centroid of [MotionProfile] when there's enough activity.
+ * Decides where the play is and how wide to frame it.
+ *
+ * **Subject**, in priority order:
+ *  1. **Ball**: the best ball detection on the court, held for [Config.ballHoldMs]
+ *     after it was last seen (sticks and legs often hide it).
+ *  2. **Players**: the median x of people on the court (feet inside the court band,
+ *     so spectators and the bench are ignored), lightly blended with motion.
+ *  3. **Motion**: the centroid of [MotionProfile] when there's enough activity.
  *  4. Nothing → null (the controller holds its position).
  *
- * Not thread-safe; call from one coroutine.
+ * **Framing width**: zoomed out, wide enough for most players. It uses the spread
+ * between the 10th and 90th percentile of on-court players plus a margin, and is
+ * never narrower than [Config.minWidth]. This also applies when following the
+ * ball: the camera doesn't zoom in on the ball carrier.
+ *
+ * **Lead room**: the frame centre is shifted *ahead* of the subject in the
+ * direction play is moving, so the carrier sits in the trailing half of the
+ * picture. On a shot you see the goal and goalkeeper, not the space behind the
+ * player. The shift grows with speed, up to [Config.leadFraction] of the frame
+ * width, and is smoothed so it doesn't flip on small direction changes.
+ *
+ * Not thread-safe. Call [estimate] from one coroutine; [config] may be swapped
+ * from another thread (reference assignment only).
  */
-class ActionFocusEstimator(private val config: Config = Config()) {
+class ActionFocusEstimator(config: Config = Config()) {
+
+    @Volatile var config: Config = config
 
     data class Config(
         val ballMinConfidence: Float = 0.30f,
@@ -25,61 +42,115 @@ class ActionFocusEstimator(private val config: Config = Config()) {
         /** 0 = players only, 1 = motion only. */
         val motionBlend: Float = 0.3f,
         val motionMinEnergy: Float = 40f,
-        val ballWidth: Float = 0.40f,
-        val minWidth: Float = 0.35f,
-        val maxWidth: Float = 0.90f,
-        /** Extra framing around the players' inter-quartile spread, each side. */
-        val spreadMargin: Float = 0.12f,
+        /** Narrowest frame (fraction of panorama width). Bigger = less zoom. */
+        val minWidth: Float = 0.50f,
+        val maxWidth: Float = 1.0f,
+        /** Player-spread quantiles the frame should contain ("most players"). */
+        val spreadLow: Float = 0.10f,
+        val spreadHigh: Float = 0.90f,
+        /** Extra room each side of the player spread, as a fraction of panorama width. */
+        val spreadMargin: Float = 0.08f,
+        /** Max shift of the frame centre ahead of the subject, as a fraction of frame width (0 = off). */
+        val leadFraction: Float = 0.22f,
+        /** How far ahead (seconds of current speed) to aim before the cap applies. */
+        val leadTimeSec: Float = 0.8f,
+        /** Below this speed (panorama widths per second) there's no lead. */
+        val minLeadSpeed: Float = 0.04f,
+        val velocitySmoothing: Float = 0.35f,
+        val leadSmoothing: Float = 0.25f,
     )
 
     private var lastBallX = 0f
     private var lastBallY = 0f
     private var lastBallAtMs = Long.MIN_VALUE
 
-    fun reset() { lastBallAtMs = Long.MIN_VALUE }
+    private var prevX: Float? = null
+    private var prevMs = 0L
+    private var prevSource: FocusSource? = null
+    private var velocity = 0f
+    private var lead = 0f
+
+    fun reset() {
+        lastBallAtMs = Long.MIN_VALUE
+        prevX = null
+        prevSource = null
+        velocity = 0f
+        lead = 0f
+    }
 
     fun estimate(detections: List<Detection>, motion: MotionProfile?, nowMs: Long): FocusTarget? {
+        val c = config
+
+        // Players on court, used both as a subject and for the framing width.
+        val players = detections.filter {
+            it.kind == DetectionKind.PERSON &&
+                it.confidence >= c.personMinConfidence &&
+                onCourt(it.centerY + it.height / 2f, c)
+        }
+        val xs = players.map { it.centerX }.sorted()
+        val playersWidth: Float? = if (players.size >= c.minPlayers) {
+            (quantile(xs, c.spreadHigh) - quantile(xs, c.spreadLow) + 2f * c.spreadMargin)
+                .coerceIn(c.minWidth, c.maxWidth)
+        } else null
+
+        val motionX = motion?.takeIf { it.totalEnergy >= c.motionMinEnergy }
+            ?.let { MotionActivityAnalyzer.centroid(it) }
+
         // 1. Ball
         val ball = detections
-            .filter { it.kind == DetectionKind.BALL && it.confidence >= config.ballMinConfidence && onCourt(it.centerY) }
+            .filter { it.kind == DetectionKind.BALL && it.confidence >= c.ballMinConfidence && onCourt(it.centerY, c) }
             .maxByOrNull { it.confidence }
         if (ball != null) {
             lastBallX = ball.centerX; lastBallY = ball.centerY; lastBallAtMs = nowMs
         }
-        if (lastBallAtMs != Long.MIN_VALUE && nowMs - lastBallAtMs <= config.ballHoldMs) {
-            return FocusTarget(lastBallX, lastBallY, config.ballWidth, FocusSource.BALL)
+
+        val subjectX: Float
+        val subjectY: Float
+        val width: Float
+        val source: FocusSource
+        when {
+            lastBallAtMs != Long.MIN_VALUE && nowMs - lastBallAtMs <= c.ballHoldMs -> {
+                subjectX = lastBallX; subjectY = lastBallY
+                width = playersWidth ?: c.minWidth
+                source = FocusSource.BALL
+            }
+            playersWidth != null -> {
+                val median = quantile(xs, 0.5f)
+                subjectX = if (motionX != null) median * (1f - c.motionBlend) + motionX * c.motionBlend else median
+                subjectY = quantile(players.map { it.centerY }.sorted(), 0.5f)
+                width = playersWidth
+                source = FocusSource.PLAYERS
+            }
+            motionX != null && motion != null -> {
+                subjectX = motionX; subjectY = 0.55f
+                width = ((MotionActivityAnalyzer.spread(motion) ?: 0f) * 4f).coerceIn(c.minWidth, c.maxWidth)
+                source = FocusSource.MOTION
+            }
+            else -> return null
         }
 
-        val motionX = motion?.takeIf { it.totalEnergy >= config.motionMinEnergy }
-            ?.let { MotionActivityAnalyzer.centroid(it) }
-
-        // 2. Players
-        val players = detections.filter {
-            it.kind == DetectionKind.PERSON &&
-                it.confidence >= config.personMinConfidence &&
-                onCourt(it.centerY + it.height / 2f)
-        }
-        if (players.size >= config.minPlayers) {
-            val xs = players.map { it.centerX }.sorted()
-            val ys = players.map { it.centerY }.sorted()
-            val median = quantile(xs, 0.5f)
-            val x = if (motionX != null) median * (1f - config.motionBlend) + motionX * config.motionBlend else median
-            val spread = quantile(xs, 0.75f) - quantile(xs, 0.25f)
-            val width = (spread + 2f * config.spreadMargin).coerceIn(config.minWidth, config.maxWidth)
-            return FocusTarget(x, quantile(ys, 0.5f), width, FocusSource.PLAYERS)
-        }
-
-        // 3. Motion
-        if (motionX != null && motion != null) {
-            val sd = MotionActivityAnalyzer.spread(motion) ?: 0f
-            val width = (sd * 4f).coerceIn(config.minWidth, config.maxWidth)
-            return FocusTarget(motionX, 0.55f, width, FocusSource.MOTION)
-        }
-
-        return null
+        updateLead(subjectX, source, width, nowMs, c)
+        return FocusTarget((subjectX + lead).coerceIn(0f, 1f), subjectY, width, source)
     }
 
-    private fun onCourt(y: Float): Boolean = y >= config.courtTop && y <= config.courtBottom
+    /** Tracks the subject's horizontal speed and turns it into a smoothed look-ahead offset. */
+    private fun updateLead(x: Float, source: FocusSource, width: Float, nowMs: Long, c: Config) {
+        val px = prevX
+        if (px == null || source != prevSource || nowMs - prevMs > 1_500 || nowMs <= prevMs) {
+            // New subject or a gap: speed is unknown, so ease the lead out instead of guessing.
+            if (px == null || source != prevSource) velocity = 0f
+        } else {
+            val dt = (nowMs - prevMs) / 1000f
+            val instant = (x - px) / dt
+            velocity += c.velocitySmoothing * (instant - velocity)
+        }
+        val cap = c.leadFraction * width
+        val target = if (abs(velocity) >= c.minLeadSpeed) (velocity * c.leadTimeSec).coerceIn(-cap, cap) else 0f
+        lead += c.leadSmoothing * (target - lead)
+        prevX = x; prevMs = nowMs; prevSource = source
+    }
+
+    private fun onCourt(y: Float, c: Config): Boolean = y >= c.courtTop && y <= c.courtBottom
 
     private fun quantile(sorted: List<Float>, q: Float): Float {
         if (sorted.size == 1) return sorted[0]

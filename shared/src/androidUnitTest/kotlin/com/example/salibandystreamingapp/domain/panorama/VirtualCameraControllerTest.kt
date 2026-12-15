@@ -79,7 +79,23 @@ class VirtualCameraControllerTest {
     @Test
     fun `zoom follows target width beyond its dead zone`() {
         val c = VirtualCameraController(config).apply { reset(0.5f, 0.9f) }
-        val out = c.run(target(0.5f, w = 0.4f), 6f)
-        assertEquals(0.4f, out.widthFraction, 1e-3f)
+        val out = c.run(target(0.5f, w = 0.6f), 6f)
+        assertEquals(0.6f, out.widthFraction, 1e-3f)
+    }
+
+    @Test
+    fun `never zooms in past minWidth`() {
+        val c = VirtualCameraController(config).apply { reset(0.5f, 0.9f) }
+        val out = c.run(target(0.5f, w = 0.1f), 6f)
+        assertEquals(config.minWidth, out.widthFraction, 1e-3f)
+    }
+
+    @Test
+    fun `higher follow speed reaches a far target sooner`() {
+        val slow = VirtualCameraController(FollowTuning(speed = 0f).controllerConfig()).apply { reset(0.2f, 0.6f) }
+        val fast = VirtualCameraController(FollowTuning(speed = 1f).controllerConfig()).apply { reset(0.2f, 0.6f) }
+        val s = slow.run(target(0.9f), 0.5f)
+        val f = fast.run(target(0.9f), 0.5f)
+        assertTrue(f.x > s.x + 0.1f)
     }
 }

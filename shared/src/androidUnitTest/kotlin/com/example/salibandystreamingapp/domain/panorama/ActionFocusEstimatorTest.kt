@@ -76,6 +76,60 @@ class ActionFocusEstimatorTest {
     }
 
     @Test
+    fun `frame is wide enough for most players`() {
+        val e = ActionFocusEstimator()
+        val players = listOf(0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f).map { person(it) }
+        val t = e.estimate(players, null, 0)!!
+        assertTrue(t.widthFraction >= 0.6f, "width ${t.widthFraction}")
+    }
+
+    @Test
+    fun `following the ball does not zoom in on the carrier`() {
+        val e = ActionFocusEstimator()
+        val players = listOf(0.2f, 0.4f, 0.5f, 0.6f, 0.8f).map { person(it) }
+        val t = e.estimate(players + ball(0.5f), null, 0)!!
+        assertEquals(FocusSource.BALL, t.source)
+        assertTrue(t.widthFraction >= 0.5f)
+    }
+
+    @Test
+    fun `lead room is ahead of a carrier moving right`() {
+        val e = ActionFocusEstimator()
+        var t: FocusTarget? = null
+        var x = 0.3f
+        for (i in 0 until 8) { t = e.estimate(listOf(ball(x)), null, i * 100L); x += 0.05f }
+        val ballX = x - 0.05f
+        assertTrue(t!!.x > ballX + 0.03f, "target ${t.x} vs ball $ballX")
+    }
+
+    @Test
+    fun `lead room is ahead of a carrier moving left`() {
+        val e = ActionFocusEstimator()
+        var t: FocusTarget? = null
+        var x = 0.7f
+        for (i in 0 until 8) { t = e.estimate(listOf(ball(x)), null, i * 100L); x -= 0.05f }
+        val ballX = x + 0.05f
+        assertTrue(t!!.x < ballX - 0.03f, "target ${t.x} vs ball $ballX")
+    }
+
+    @Test
+    fun `no lead when play is still`() {
+        val e = ActionFocusEstimator()
+        var t: FocusTarget? = null
+        for (i in 0 until 8) t = e.estimate(listOf(ball(0.5f)), null, i * 100L)
+        assertEquals(0.5f, t!!.x, 1e-4f)
+    }
+
+    @Test
+    fun `lead off when tuning lead is zero`() {
+        val e = ActionFocusEstimator(FollowTuning(lead = 0f).estimatorConfig())
+        var t: FocusTarget? = null
+        var x = 0.3f
+        for (i in 0 until 8) { t = e.estimate(listOf(ball(x)), null, i * 100L); x += 0.05f }
+        assertEquals(x - 0.05f, t!!.x, 1e-4f)
+    }
+
+    @Test
     fun `nothing yields null`() {
         assertNull(ActionFocusEstimator().estimate(emptyList(), null, 0))
     }

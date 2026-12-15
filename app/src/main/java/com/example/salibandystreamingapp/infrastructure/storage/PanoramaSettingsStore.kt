@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.example.salibandystreamingapp.domain.panorama.FollowTuning
 import com.example.salibandystreamingapp.domain.panorama.PanoramaParams
 import kotlinx.coroutines.flow.first
 import javax.inject.Inject
@@ -31,6 +32,9 @@ class PanoramaSettingsStore @Inject constructor(
         val REMOTE_ROLL    = floatPreferencesKey("pano_remote_roll_deg")
         val REMOTE_ROTATION = intPreferencesKey("pano_remote_rotation_deg")
         val LAST_HOST      = stringPreferencesKey("pano_last_main_phone_host")
+        val FOLLOW_SPEED   = floatPreferencesKey("pano_follow_speed")
+        val FOLLOW_MIN_W   = floatPreferencesKey("pano_follow_min_width")
+        val FOLLOW_LEAD    = floatPreferencesKey("pano_follow_lead")
     }
 
     suspend fun isEnabled(): Boolean = dataStore.data.first()[Keys.ENABLED] ?: false
@@ -61,6 +65,24 @@ class PanoramaSettingsStore @Inject constructor(
             it[Keys.REMOTE_PITCH] = params.remotePitchDeg
             it[Keys.REMOTE_ROLL] = params.remoteRollDeg
             it[Keys.REMOTE_ROTATION] = params.remoteRotationDeg
+        }
+    }
+
+    suspend fun getTuning(): FollowTuning {
+        val p = dataStore.data.first()
+        val d = FollowTuning()
+        return FollowTuning(
+            speed = p[Keys.FOLLOW_SPEED] ?: d.speed,
+            minWidth = p[Keys.FOLLOW_MIN_W] ?: d.minWidth,
+            lead = p[Keys.FOLLOW_LEAD] ?: d.lead,
+        )
+    }
+
+    suspend fun saveTuning(t: FollowTuning) {
+        dataStore.edit {
+            it[Keys.FOLLOW_SPEED] = t.speed
+            it[Keys.FOLLOW_MIN_W] = t.minWidth
+            it[Keys.FOLLOW_LEAD] = t.lead
         }
     }
 

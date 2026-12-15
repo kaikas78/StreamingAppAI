@@ -133,6 +133,13 @@ fun PanoramaPanel(
                     Text("Auto-follow", color = text, fontSize = 12.sp, modifier = Modifier.weight(1f))
                     Switch(checked = st.autoFollow, onCheckedChange = viewModel::setAutoFollow)
                 }
+                val t = st.tuning
+                LabeledSlider("Follow speed", t.speed * 100f, 0f..100f, "%",
+                    { viewModel.previewTuning(t.copy(speed = it / 100f)) }, viewModel::commitTuning)
+                LabeledSlider("Zoom out (min frame width)", t.minWidth * 100f, 30f..100f, "%",
+                    { viewModel.previewTuning(t.copy(minWidth = it / 100f)) }, viewModel::commitTuning)
+                LabeledSlider("Room ahead of play", t.lead * 100f, 0f..100f, "%",
+                    { viewModel.previewTuning(t.copy(lead = it / 100f)) }, viewModel::commitTuning)
                 Text(
                     "Following: ${st.focusSource?.name ?: "—"} · AI model: " +
                         if (st.detectorAvailable) "on" else "off (motion only — add models/detector.tflite)",

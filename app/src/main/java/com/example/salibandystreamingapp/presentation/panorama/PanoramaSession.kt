@@ -7,6 +7,7 @@ import com.example.salibandystreamingapp.domain.panorama.AnalysisFrame
 import com.example.salibandystreamingapp.domain.panorama.Detection
 import com.example.salibandystreamingapp.domain.panorama.FocusSource
 import com.example.salibandystreamingapp.domain.panorama.FocusTarget
+import com.example.salibandystreamingapp.domain.panorama.FollowTuning
 import com.example.salibandystreamingapp.domain.panorama.MotionActivityAnalyzer
 import com.example.salibandystreamingapp.domain.panorama.PanoramaGeometry
 import com.example.salibandystreamingapp.domain.panorama.PanoramaParams
@@ -51,6 +52,7 @@ data class PanoramaUiState(
     val port: Int = VideoLinkProtocol.DEFAULT_PORT,
     val params: PanoramaParams = PanoramaParams(),
     val autoFollow: Boolean = true,
+    val tuning: FollowTuning = FollowTuning(),
     val rect: VirtualCameraRect = VirtualCameraRect.FULL,
     val focusSource: FocusSource? = null,
     val detectorAvailable: Boolean = false,
@@ -101,7 +103,9 @@ class PanoramaSession @Inject constructor(
             val enabled = settings.isEnabled()
             val auto = settings.isAutoFollow()
             val params = settings.getParams(fovEstimator.backCameraHfovDeg())
-            _state.update { it.copy(enabledSetting = enabled, autoFollow = auto, params = params) }
+            val tuning = settings.getTuning()
+            applyTuning(tuning)
+            _state.update { it.copy(enabledSetting = enabled, autoFollow = auto, params = params, tuning = tuning) }
         }
     }
 
@@ -119,6 +123,7 @@ class PanoramaSession @Inject constructor(
             return false
         }
         receiver.start(VideoLinkProtocol.DEFAULT_PORT, surface)
+        applyTuning(settings.getTuning())
         synchronized(controller) {
             controller.reset(0.5f, 0.9f)
             controller.allowedRange = PanoramaGeometry.mainCoverage(params)
@@ -217,6 +222,18 @@ class PanoramaSession @Inject constructor(
     /** Tap on the mini-map: aim there for a few seconds, then auto-follow resumes. */
     fun aimAt(panoramaX: Float) {
         synchronized(controller) { controller.aimAt(panoramaX, nowSec()) }
+    }
+
+    /** Follow speed / zoom-out / lead-room sliders. Applies immediately, also mid-stream. */
+    fun updateTuning(tuning: FollowTuning, persist: Boolean) {
+        applyTuning(tuning)
+        _state.update { it.copy(tuning = tuning) }
+        if (persist) scope.launch { settings.saveTuning(tuning) }
+    }
+
+    private fun applyTuning(t: FollowTuning) {
+        synchronized(controller) { controller.config = t.controllerConfig() }
+        estimator.config = t.estimatorConfig()
     }
 
     fun updateParams(params: PanoramaParams, persist: Boolean) {
