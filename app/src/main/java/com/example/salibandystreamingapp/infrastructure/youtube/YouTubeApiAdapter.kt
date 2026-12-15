@@ -14,7 +14,7 @@ class YouTubeApiAdapter @Inject constructor(
 ) : YouTubeApiPort {
 
     companion object {
-        const val REDIRECT_URI = "com.example.salibandystreamingapp:/oauth2callback"
+        const val REDIRECT_URI = "com.example.streamingappai:/oauth2callback"
         private const val AUTH_BASE = "https://accounts.google.com/o/oauth2/v2/auth"
         private const val SCOPE = "https://www.googleapis.com/auth/youtube"
     }

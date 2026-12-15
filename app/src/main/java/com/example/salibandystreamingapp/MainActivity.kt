@@ -83,7 +83,7 @@ class MainActivity : ComponentActivity() {
 
     private fun handleOAuthRedirect(intent: Intent) {
         val data = intent.data ?: return
-        if (data.scheme == "com.example.salibandystreamingapp" &&
+        if (data.scheme == "com.example.streamingappai" &&
             data.host == "oauth2callback"
         ) {
             val code = data.getQueryParameter("code") ?: return

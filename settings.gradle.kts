@@ -23,6 +23,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "SalibandyStreamingApp"
+rootProject.name = "StreamingAppAI"
 include(":app")
 include(":shared")
