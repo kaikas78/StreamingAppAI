@@ -1,0 +1,65 @@
+package com.example.salibandystreamingapp.infrastructure.storage
+
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import com.example.salibandystreamingapp.domain.panorama.PanoramaParams
+import kotlinx.coroutines.flow.first
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Panorama settings, kept in the app's existing DataStore but deliberately NOT on
+ * ConfigurationPort, so adding them doesn't ripple into every ConfigurationPort
+ * fake in the tests. Move them onto the port if the domain layer ever needs them.
+ */
+@Singleton
+class PanoramaSettingsStore @Inject constructor(
+    private val dataStore: DataStore<Preferences>,
+) {
+    private object Keys {
+        val ENABLED        = booleanPreferencesKey("pano_enabled")
+        val AUTO_FOLLOW    = booleanPreferencesKey("pano_auto_follow")
+        val MAIN_IS_LEFT   = booleanPreferencesKey("pano_main_is_left")
+        val HFOV           = floatPreferencesKey("pano_hfov_deg")
+        val YAW_SEPARATION = floatPreferencesKey("pano_yaw_separation_deg")
+        val REMOTE_PITCH   = floatPreferencesKey("pano_remote_pitch_deg")
+        val REMOTE_ROLL    = floatPreferencesKey("pano_remote_roll_deg")
+        val LAST_HOST      = stringPreferencesKey("pano_last_main_phone_host")
+    }
+
+    suspend fun isEnabled(): Boolean = dataStore.data.first()[Keys.ENABLED] ?: false
+    suspend fun setEnabled(v: Boolean) { dataStore.edit { it[Keys.ENABLED] = v } }
+
+    suspend fun isAutoFollow(): Boolean = dataStore.data.first()[Keys.AUTO_FOLLOW] ?: true
+    suspend fun setAutoFollow(v: Boolean) { dataStore.edit { it[Keys.AUTO_FOLLOW] = v } }
+
+    /** Saved calibration; [defaultHfov] (from the camera's metadata) is used until the operator sets one. */
+    suspend fun getParams(defaultHfov: Float?): PanoramaParams {
+        val p = dataStore.data.first()
+        val d = PanoramaParams()
+        return d.copy(
+            hfovDeg = p[Keys.HFOV] ?: defaultHfov ?: d.hfovDeg,
+            yawSeparationDeg = p[Keys.YAW_SEPARATION] ?: d.yawSeparationDeg,
+            mainIsLeft = p[Keys.MAIN_IS_LEFT] ?: d.mainIsLeft,
+            remotePitchDeg = p[Keys.REMOTE_PITCH] ?: d.remotePitchDeg,
+            remoteRollDeg = p[Keys.REMOTE_ROLL] ?: d.remoteRollDeg,
+        )
+    }
+
+    suspend fun saveParams(params: PanoramaParams) {
+        dataStore.edit {
+            it[Keys.HFOV] = params.hfovDeg
+            it[Keys.YAW_SEPARATION] = params.yawSeparationDeg
+            it[Keys.MAIN_IS_LEFT] = params.mainIsLeft
+            it[Keys.REMOTE_PITCH] = params.remotePitchDeg
+            it[Keys.REMOTE_ROLL] = params.remoteRollDeg
+        }
+    }
+
+    suspend fun getLastMainPhoneHost(): String = dataStore.data.first()[Keys.LAST_HOST] ?: ""
+    suspend fun setLastMainPhoneHost(host: String) { dataStore.edit { it[Keys.LAST_HOST] = host } }
+}

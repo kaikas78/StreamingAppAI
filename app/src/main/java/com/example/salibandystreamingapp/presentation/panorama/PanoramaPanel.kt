@@ -1,0 +1,222 @@
+package com.example.salibandystreamingapp.presentation.panorama
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.hilt.navigation.compose.hiltViewModel
+import com.example.salibandystreamingapp.domain.panorama.DetectionKind
+import com.example.salibandystreamingapp.domain.panorama.PanoramaParams
+import com.example.salibandystreamingapp.domain.panorama.RemoteCameraState
+
+/**
+ * Operator panel for two-phone panorama mode, shown on the streaming screen
+ * (phone screen only — never in the stream). Collapsed it's a small "PANO" chip;
+ * expanded it shows the on/off switch, connection info, a live mini-map of the
+ * whole panorama with the virtual-camera frame (tap to aim), auto-follow, and the
+ * seam calibration sliders.
+ */
+@Composable
+fun PanoramaPanel(
+    modifier: Modifier = Modifier,
+    viewModel: PanoramaViewModel = hiltViewModel(),
+) {
+    val st by viewModel.state.collectAsState()
+    var expanded by remember { mutableStateOf(false) }
+    val text = Color.White
+    val bg = Color(0xDD000000)
+
+    Column(modifier = modifier, horizontalAlignment = Alignment.End) {
+        // ── chip ──────────────────────────────────────────────────────────
+        Row(
+            modifier = Modifier
+                .background(bg, RoundedCornerShape(16.dp))
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            val dot = when {
+                !st.enabledSetting -> Color.Gray
+                !st.active -> Color(0xFFFFC107)
+                st.remoteState == RemoteCameraState.CONNECTED -> Color(0xFF4CAF50)
+                st.remoteState == RemoteCameraState.ERROR -> Color(0xFFF44336)
+                else -> Color(0xFFFFC107)
+            }
+            Box(Modifier.size(8.dp).background(dot, CircleShape))
+            Text("PANO", color = text, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            if (st.active) {
+                Text(st.focusSource?.name ?: "—", color = text.copy(alpha = 0.7f), fontSize = 11.sp)
+            }
+        }
+
+        if (!expanded) return@Column
+
+        // ── expanded panel ────────────────────────────────────────────────
+        Column(
+            modifier = Modifier
+                .padding(top = 6.dp)
+                .width(360.dp)
+                .heightIn(max = 520.dp)
+                .background(bg, RoundedCornerShape(10.dp))
+                .verticalScroll(rememberScrollState())
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Two-phone panorama", color = text, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f))
+                Switch(checked = st.enabledSetting, onCheckedChange = viewModel::setEnabled)
+            }
+            if (st.enabledSetting != st.active) {
+                Text(
+                    if (st.enabledSetting) "Turns on when the stream starts (stop and restart the stream if it's live)."
+                    else "Turns off when the stream is stopped.",
+                    color = text.copy(alpha = 0.7f), fontSize = 11.sp,
+                )
+            }
+
+            if (st.active) {
+                val addr = st.localAddresses.joinToString(", ").ifBlank { "no network" }
+                Text("Camera phone connects to: $addr  (port ${st.port})", color = text, fontSize = 11.sp)
+                Text(
+                    "Camera phone: " + when (st.remoteState) {
+                        RemoteCameraState.CONNECTED -> "connected"
+                        RemoteCameraState.WAITING -> "waiting…"
+                        RemoteCameraState.ERROR -> "error (port busy?)"
+                        RemoteCameraState.IDLE -> "off"
+                    },
+                    color = text, fontSize = 11.sp,
+                )
+
+                MiniMap(st, onTap = viewModel::aimAt)
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Auto-follow", color = text, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    Switch(checked = st.autoFollow, onCheckedChange = viewModel::setAutoFollow)
+                }
+                Text(
+                    "Following: ${st.focusSource?.name ?: "—"} · AI model: " +
+                        if (st.detectorAvailable) "on" else "off (motion only — add models/detector.tflite)",
+                    color = text.copy(alpha = 0.7f), fontSize = 11.sp,
+                )
+            } else if (st.enabledSetting) {
+                Text("The mini-map appears once the stream is live.", color = text.copy(alpha = 0.7f), fontSize = 11.sp)
+            }
+
+            if (st.enabledSetting) Calibration(st.params, viewModel)
+        }
+    }
+}
+
+@Composable
+private fun MiniMap(st: PanoramaUiState, onTap: (Float) -> Unit) {
+    val bmp = st.miniMap
+    val aspect = if (bmp != null && bmp.height > 0) bmp.width.toFloat() / bmp.height else 3.5f
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(aspect)
+            .background(Color.DarkGray)
+            .pointerInput(Unit) {
+                detectTapGestures { offset -> onTap((offset.x / size.width).coerceIn(0f, 1f)) }
+            },
+    ) {
+        if (bmp != null) {
+            Image(bmp.asImageBitmap(), contentDescription = "Panorama", contentScale = ContentScale.FillBounds,
+                modifier = Modifier.matchParentSize())
+        }
+        Canvas(Modifier.matchParentSize()) {
+            val r = st.rect
+            drawRect(
+                color = Color(0xFFFF5252),
+                topLeft = Offset(r.left * size.width, r.top * size.height),
+                size = Size(r.widthFraction * size.width, r.heightFraction * size.height),
+                style = Stroke(width = 2.dp.toPx()),
+            )
+            for (d in st.detections) {
+                drawCircle(
+                    color = if (d.kind == DetectionKind.BALL) Color(0xFFFF9800) else Color.White,
+                    radius = if (d.kind == DetectionKind.BALL) 4.dp.toPx() else 2.dp.toPx(),
+                    center = Offset(d.centerX * size.width, d.centerY * size.height),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Calibration(p: PanoramaParams, vm: PanoramaViewModel) {
+    val text = Color.White
+    Spacer(Modifier.size(4.dp))
+    Text("Calibration — line up the seam on the mini-map", color = text, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("This phone films", color = text, fontSize = 11.sp)
+        FilterChip(selected = p.mainIsLeft, onClick = { vm.previewParams(p.copy(mainIsLeft = true)); vm.commitParams() },
+            label = { Text("left half", fontSize = 11.sp) })
+        FilterChip(selected = !p.mainIsLeft, onClick = { vm.previewParams(p.copy(mainIsLeft = false)); vm.commitParams() },
+            label = { Text("right half", fontSize = 11.sp) })
+    }
+    LabeledSlider("Angle between phones", p.yawSeparationDeg, 0f..120f, "°",
+        { vm.previewParams(p.copy(yawSeparationDeg = it)) }, vm::commitParams)
+    LabeledSlider("Field of view", p.hfovDeg, 40f..125f, "°",
+        { vm.previewParams(p.copy(hfovDeg = it)) }, vm::commitParams)
+    LabeledSlider("Other phone tilt", p.remotePitchDeg, -10f..10f, "°",
+        { vm.previewParams(p.copy(remotePitchDeg = it)) }, vm::commitParams)
+    LabeledSlider("Other phone roll", p.remoteRollDeg, -10f..10f, "°",
+        { vm.previewParams(p.copy(remoteRollDeg = it)) }, vm::commitParams)
+}
+
+@Composable
+private fun LabeledSlider(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    unit: String,
+    onChange: (Float) -> Unit,
+    onDone: () -> Unit,
+) {
+    Column {
+        Text("$label: ${"%.1f".format(value)}$unit", color = Color.White, fontSize = 11.sp)
+        Slider(value = value.coerceIn(range.start, range.endInclusive), onValueChange = onChange,
+            valueRange = range, onValueChangeFinished = onDone)
+    }
+}

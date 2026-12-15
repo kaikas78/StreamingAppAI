@@ -29,6 +29,8 @@ coil = "2.7.0"
 rootEncoder = "2.4.7"
 uvcAndroid = "1.0.13"
 exifinterface = "1.4.2"
+# On-device AI (panorama auto-follow). 1.4.x = classic org.tensorflow.lite.Interpreter API.
+litert = "1.4.2"
 
 [libraries]
 # AndroidX Core
@@ -89,6 +91,9 @@ uvc-android = { group = "com.herohan", name = "UVCAndroid", version.ref = "uvcAn
 
 # EXIF metadata (image orientation correction)
 androidx-exifinterface = { group = "androidx.exifinterface", name = "exifinterface", version.ref = "exifinterface" }
+
+# On-device inference (LiteRT, formerly TensorFlow Lite) — LiteRtYoloDetector
+litert = { group = "com.google.ai.edge.litert", name = "litert", version.ref = "litert" }
 
 # Testing
 junit = { group = "junit", name = "junit", version = "4.13.2" }

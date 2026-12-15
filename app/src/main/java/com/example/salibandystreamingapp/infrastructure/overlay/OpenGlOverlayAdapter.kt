@@ -24,16 +24,29 @@ import com.example.salibandystreamingapp.domain.model.Advertisement
 import com.example.salibandystreamingapp.domain.model.GoalEvent
 import com.example.salibandystreamingapp.domain.model.PenaltyEvent
 import com.example.salibandystreamingapp.domain.model.ScoreboardState
+import com.example.salibandystreamingapp.domain.panorama.AnalysisFrame
+import com.example.salibandystreamingapp.domain.panorama.PanoramaGeometry
+import com.example.salibandystreamingapp.domain.panorama.PanoramaParams
+import com.example.salibandystreamingapp.domain.panorama.VirtualCameraRect
 import com.example.salibandystreamingapp.domain.port.outbound.OverlayRendererPort
+import com.example.salibandystreamingapp.domain.port.outbound.PanoramaCompositorPort
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * OpenGL ES 2.0 overlay compositor.
@@ -48,10 +61,14 @@ import kotlin.math.roundToInt
  * All EGL / GL calls are confined to a single [HandlerThread] so no external
  * synchronisation is needed around the GL state.
  */
+// @Singleton on the class (not just on the @Binds methods) so that BOTH
+// OverlayRendererPort and PanoramaCompositorPort resolve to this one instance —
+// two scoped @Binds for an unscoped class would give two separate compositors.
+@Singleton
 class OpenGlOverlayAdapter @Inject constructor(
     private val localAdRenderer: LocalAdRenderer,
     private val teamLogoLoader: TeamLogoLoader
-) : OverlayRendererPort {
+) : OverlayRendererPort, PanoramaCompositorPort {
 
     // ── EGL ───────────────────────────────────────────────────────────────
     private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
@@ -128,6 +145,39 @@ class OpenGlOverlayAdapter @Inject constructor(
     private var showReplayIndicator   = false
     private var frameWidth            = 0
     private var frameHeight           = 0
+    /** Last rotation passed to initialize()/updateVideoRotation(); panorama mode applies it in the shader. */
+    private var videoRotationDeg      = 0
+
+    // ── Panorama mode (GL-thread only unless noted) ──────────────────────
+    // See specs/features/panorama-virtual-camera.md. Everything here is inert
+    // until enablePanorama() and reset by doDisablePanorama() (also from release()).
+    private var panoramaEnabled       = false
+    private var panoParams            = PanoramaParams()
+    private var vcRect                = VirtualCameraRect.FULL
+    private var remoteOesTexId        = 0
+    private var remoteSurfaceTexture  : SurfaceTexture? = null
+    private var remoteInputSurface    : Surface? = null
+    private val remoteTexMatrix       = FloatArray(16)
+    @Volatile private var remoteFrameAvailable = false
+    private var remoteHasFrame        = false
+    private var remoteActive          = false
+    private var panoProgram           = 0
+    private var pnPosLoc = -1; private var pnTexMainLoc = -1; private var pnTexRemoteLoc = -1
+    private var pnTexMatMainLoc = -1; private var pnTexMatRemoteLoc = -1
+    private var pnRotMainLoc = -1; private var pnRotRemoteLoc = -1
+    private var pnCamMainLoc = -1; private var pnCamRemoteLoc = -1
+    private var pnRectLoc = -1; private var pnPanoLoc = -1; private var pnHasRemoteLoc = -1
+    // Analysis readback (full panorama, small) for the AI + mini-map.
+    private var analysisFbo           = 0
+    private var analysisTexId         = 0
+    private var analysisW             = 0
+    private var analysisH             = 0
+    private var analysisBuffer        : ByteBuffer? = null
+    private var frameCounter          = 0L
+    private val _analysisFrames = MutableSharedFlow<AnalysisFrame>(
+        extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    override val analysisFrames: SharedFlow<AnalysisFrame> = _analysisFrames.asSharedFlow()
 
     // ── Dedicated GL thread ───────────────────────────────────────────────
     private val glThread  = HandlerThread("GL-Overlay").also { it.start() }
@@ -158,6 +208,7 @@ class OpenGlOverlayAdapter @Inject constructor(
         // there, so this never races a frame mid-draw. Same construction as
         // doInitialize() step 8.
         glHandler.post {
+            videoRotationDeg = videoRotationDegrees
             Matrix.setIdentityM(oesGeoRotMatrix, 0)
             if (videoRotationDegrees != 0) {
                 Matrix.rotateM(oesGeoRotMatrix, 0, videoRotationDegrees.toFloat(), 0f, 0f, 1f)
@@ -305,6 +356,56 @@ class OpenGlOverlayAdapter @Inject constructor(
     /** Rendering is driven internally by the SurfaceTexture callback — this is a no-op. */
     override fun renderFrame(inputTexture: Int) = Unit
 
+    // ── PanoramaCompositorPort ────────────────────────────────────────────
+
+    override fun enablePanorama(params: PanoramaParams, remoteWidth: Int, remoteHeight: Int): Surface? {
+        var result: Surface? = null
+        val latch = CountDownLatch(1)
+        glHandler.post {
+            try {
+                if (eglDisplay == EGL14.EGL_NO_DISPLAY) return@post   // initialize() not called
+                if (!panoramaEnabled) {
+                    doDisablePanorama()   // clear any half-built state from an earlier failed attempt
+                    doEnablePanorama(remoteWidth, remoteHeight)
+                }
+                panoParams = params
+                vcRect = PanoramaGeometry.fitRect(0.5f, 0.55f, 0.95f, params, frameAspect())
+                ensureAnalysisTarget()
+                panoramaEnabled = panoProgram != 0
+                result = if (panoramaEnabled) remoteInputSurface else null
+            } catch (e: Exception) {
+                Log.e("OpenGlOverlay", "enablePanorama failed", e)
+                doDisablePanorama()
+            } finally {
+                latch.countDown()
+            }
+        }
+        latch.await(2, TimeUnit.SECONDS)
+        return result
+    }
+
+    override fun updatePanoramaParams(params: PanoramaParams) {
+        glHandler.post {
+            panoParams = params
+            if (panoramaEnabled) ensureAnalysisTarget()
+        }
+    }
+
+    override fun setVirtualCamera(rect: VirtualCameraRect) {
+        glHandler.post { vcRect = rect }
+    }
+
+    override fun setRemoteFeedActive(active: Boolean) {
+        glHandler.post {
+            remoteActive = active
+            if (!active) remoteHasFrame = false
+        }
+    }
+
+    override fun disablePanorama() {
+        glHandler.post { doDisablePanorama() }
+    }
+
     override fun release() {
         // Post cleanup to the GL thread so all GL/EGL calls happen on the
         // correct thread and execute *before* the next initialize() call.
@@ -320,6 +421,8 @@ class OpenGlOverlayAdapter @Inject constructor(
         // simply clean up all GPU resources and reset every field to its
         // pre-initialize() state so doInitialize() can run cleanly next time.
         glHandler.post {
+            // Panorama resources first, while the EGL context is still current.
+            doDisablePanorama()
             surfaceTexture?.release()
             cameraInputSurface?.release()
             surfaceTexture     = null
@@ -474,6 +577,7 @@ class OpenGlOverlayAdapter @Inject constructor(
         //    fix is independent of the Y-flip inside oesTexMatrix.
         //    A CW correction of N° means the quad rotates N° CCW in NDC, which
         //    in GL convention is a positive rotation around the Z axis.
+        videoRotationDeg = videoRotationDegrees
         Matrix.setIdentityM(oesGeoRotMatrix, 0)
         if (videoRotationDegrees != 0) {
             // CCW rotation = positive angle in GL (right-hand rule, Z towards viewer)
@@ -530,6 +634,19 @@ class OpenGlOverlayAdapter @Inject constructor(
         // Latch the latest camera frame into the OES texture
         st.updateTexImage()
         st.getTransformMatrix(oesTexMatrix)
+
+        // Panorama: latch the newest remote frame (if any) into its OES texture.
+        if (panoramaEnabled) {
+            val rst = remoteSurfaceTexture
+            if (rst != null && remoteFrameAvailable) {
+                remoteFrameAvailable = false
+                runCatching {
+                    rst.updateTexImage()
+                    rst.getTransformMatrix(remoteTexMatrix)
+                    remoteHasFrame = true
+                }
+            }
+        }
 
         // Upload any pending overlay bitmaps.
         //
@@ -593,19 +710,32 @@ class OpenGlOverlayAdapter @Inject constructor(
             replayUploaded = true
         }
 
+        // Panorama analysis snapshot (every 3rd frame, only if someone listens).
+        frameCounter++
+        if (panoramaEnabled && analysisFbo != 0 && frameCounter % 3L == 0L &&
+            _analysisFrames.subscriptionCount.value > 0
+        ) {
+            renderAnalysisSnapshot()
+        }
+
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
-        // ── Pass 1: draw camera full-screen (OES texture) ────────────────
-        // Attribute/uniform locations are cached in doInitialize() — no per-frame
-        // driver query overhead here.
-        GLES20.glUseProgram(oesProgram)
+        if (panoramaEnabled) {
+            // ── Pass 1 (panorama): stitched, cropped by the virtual camera ──
+            drawPanorama(vcRect)
+        } else {
+            // ── Pass 1: draw camera full-screen (OES texture) ────────────────
+            // Attribute/uniform locations are cached in doInitialize() — no per-frame
+            // driver query overhead here.
+            GLES20.glUseProgram(oesProgram)
 
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraOesTexId)
-        GLES20.glUniform1i(oesSmpLoc, 0)
-        GLES20.glUniformMatrix4fv(oesMatLoc, 1, false, oesTexMatrix, 0)
-        GLES20.glUniformMatrix4fv(oesRotLoc, 1, false, oesGeoRotMatrix, 0)
-        drawVbo(fullscreenVbo, oesPosLoc, oesTcLoc)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraOesTexId)
+            GLES20.glUniform1i(oesSmpLoc, 0)
+            GLES20.glUniformMatrix4fv(oesMatLoc, 1, false, oesTexMatrix, 0)
+            GLES20.glUniformMatrix4fv(oesRotLoc, 1, false, oesGeoRotMatrix, 0)
+            drawVbo(fullscreenVbo, oesPosLoc, oesTcLoc)
+        }
 
         // ── Pass 2: overlay quads with alpha blending ────────────────────
         GLES20.glEnable(GLES20.GL_BLEND)
@@ -639,6 +769,192 @@ class OpenGlOverlayAdapter @Inject constructor(
         GLES20.glDisable(GLES20.GL_BLEND)
 
         EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+    }
+
+    // ── Panorama GL (runs on glThread) ────────────────────────────────────
+
+    private fun frameAspect(): Float =
+        if (frameWidth > 0 && frameHeight > 0) frameWidth.toFloat() / frameHeight else 16f / 9f
+
+    private fun doEnablePanorama(remoteW: Int, remoteH: Int) {
+        val ids = IntArray(1)
+        GLES20.glGenTextures(1, ids, 0)
+        remoteOesTexId = ids[0]
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, remoteOesTexId)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+
+        val st = SurfaceTexture(remoteOesTexId)
+        st.setDefaultBufferSize(remoteW, remoteH)
+        // Only raise a flag here: rendering stays driven by the LOCAL camera's
+        // frames, and renderOneFrame() latches the newest remote frame each time.
+        st.setOnFrameAvailableListener({ remoteFrameAvailable = true }, glHandler)
+        remoteSurfaceTexture = st
+        remoteInputSurface = Surface(st)
+        remoteHasFrame = false
+        remoteActive = false
+        Matrix.setIdentityM(remoteTexMatrix, 0)
+
+        panoProgram = buildProgram(PANO_VERT, PANO_FRAG)
+        val link = IntArray(1)
+        GLES20.glGetProgramiv(panoProgram, GLES20.GL_LINK_STATUS, link, 0)
+        if (link[0] == GLES20.GL_FALSE) {
+            GLES20.glDeleteProgram(panoProgram)
+            panoProgram = 0
+            return
+        }
+        pnPosLoc          = GLES20.glGetAttribLocation (panoProgram, "aPosition")
+        pnTexMainLoc      = GLES20.glGetUniformLocation(panoProgram, "uTexMain")
+        pnTexRemoteLoc    = GLES20.glGetUniformLocation(panoProgram, "uTexRemote")
+        pnTexMatMainLoc   = GLES20.glGetUniformLocation(panoProgram, "uTexMatMain")
+        pnTexMatRemoteLoc = GLES20.glGetUniformLocation(panoProgram, "uTexMatRemote")
+        pnRotMainLoc      = GLES20.glGetUniformLocation(panoProgram, "uRotMain")
+        pnRotRemoteLoc    = GLES20.glGetUniformLocation(panoProgram, "uRotRemote")
+        pnCamMainLoc      = GLES20.glGetUniformLocation(panoProgram, "uCamMain")
+        pnCamRemoteLoc    = GLES20.glGetUniformLocation(panoProgram, "uCamRemote")
+        pnRectLoc         = GLES20.glGetUniformLocation(panoProgram, "uRect")
+        pnPanoLoc         = GLES20.glGetUniformLocation(panoProgram, "uPano")
+        pnHasRemoteLoc    = GLES20.glGetUniformLocation(panoProgram, "uHasRemote")
+    }
+
+    private fun doDisablePanorama() {
+        panoramaEnabled = false
+        remoteSurfaceTexture?.release()
+        remoteInputSurface?.release()
+        remoteSurfaceTexture = null
+        remoteInputSurface = null
+        if (remoteOesTexId != 0) {
+            GLES20.glDeleteTextures(1, intArrayOf(remoteOesTexId), 0)
+            remoteOesTexId = 0
+        }
+        if (panoProgram != 0) {
+            GLES20.glDeleteProgram(panoProgram)
+            panoProgram = 0
+        }
+        pnPosLoc = -1; pnTexMainLoc = -1; pnTexRemoteLoc = -1; pnTexMatMainLoc = -1; pnTexMatRemoteLoc = -1
+        pnRotMainLoc = -1; pnRotRemoteLoc = -1; pnCamMainLoc = -1; pnCamRemoteLoc = -1
+        pnRectLoc = -1; pnPanoLoc = -1; pnHasRemoteLoc = -1
+        deleteAnalysisTarget()
+        remoteHasFrame = false
+        remoteActive = false
+        remoteFrameAvailable = false
+        vcRect = VirtualCameraRect.FULL
+    }
+
+    /** (Re)creates the analysis FBO so its aspect matches the current panorama. */
+    private fun ensureAnalysisTarget() {
+        val aspect = PanoramaGeometry.panoramaAspect(panoParams)
+        val w = ANALYSIS_WIDTH
+        val h = ((w / aspect).roundToInt() / 2 * 2).coerceIn(64, w)
+        if (analysisFbo != 0 && w == analysisW && h == analysisH) return
+        deleteAnalysisTarget()
+
+        val tex = IntArray(1)
+        GLES20.glGenTextures(1, tex, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex[0])
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+
+        val fbo = IntArray(1)
+        GLES20.glGenFramebuffers(1, fbo, 0)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo[0])
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, tex[0], 0)
+        val status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        if (status != GLES20.GL_FRAMEBUFFER_COMPLETE) {
+            Log.e("OpenGlOverlay", "Analysis FBO incomplete: $status")
+            GLES20.glDeleteFramebuffers(1, fbo, 0)
+            GLES20.glDeleteTextures(1, tex, 0)
+            return
+        }
+        analysisFbo = fbo[0]
+        analysisTexId = tex[0]
+        analysisW = w
+        analysisH = h
+        analysisBuffer = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
+    }
+
+    private fun deleteAnalysisTarget() {
+        if (analysisFbo != 0) GLES20.glDeleteFramebuffers(1, intArrayOf(analysisFbo), 0)
+        if (analysisTexId != 0) GLES20.glDeleteTextures(1, intArrayOf(analysisTexId), 0)
+        analysisFbo = 0; analysisTexId = 0; analysisW = 0; analysisH = 0
+        analysisBuffer = null
+    }
+
+    /** Renders the WHOLE panorama into the small FBO and publishes it (rows top-down). */
+    private fun renderAnalysisSnapshot() {
+        val buf = analysisBuffer ?: return
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, analysisFbo)
+        GLES20.glViewport(0, 0, analysisW, analysisH)
+        drawPanorama(VirtualCameraRect.FULL)
+        buf.clear()
+        GLES20.glReadPixels(0, 0, analysisW, analysisH, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        GLES20.glViewport(0, 0, frameWidth, frameHeight)
+
+        // GL rows are bottom-up; flip so row 0 is the top of the panorama.
+        val row = analysisW * 4
+        val out = ByteArray(row * analysisH)
+        for (y in 0 until analysisH) {
+            buf.position((analysisH - 1 - y) * row)
+            buf.get(out, y * row, row)
+        }
+        _analysisFrames.tryEmit(AnalysisFrame(analysisW, analysisH, out, android.os.SystemClock.uptimeMillis()))
+    }
+
+    /** Draws the stitched panorama, cropped to [rect] (panorama coordinates), into the current target. */
+    private fun drawPanorama(rect: VirtualCameraRect) {
+        val p = panoParams
+        GLES20.glUseProgram(panoProgram)
+
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraOesTexId)
+        GLES20.glUniform1i(pnTexMainLoc, 0)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, remoteOesTexId)
+        GLES20.glUniform1i(pnTexRemoteLoc, 1)
+
+        GLES20.glUniformMatrix4fv(pnTexMatMainLoc, 1, false, oesTexMatrix, 0)
+        GLES20.glUniformMatrix4fv(pnTexMatRemoteLoc, 1, false, remoteTexMatrix, 0)
+        GLES20.glUniformMatrix2fv(pnRotMainLoc, 1, false, rotation2(videoRotationDeg), 0)
+        GLES20.glUniformMatrix2fv(pnRotRemoteLoc, 1, false, rotation2(p.remoteRotationDeg), 0)
+        GLES20.glUniformMatrix3fv(pnCamMainLoc, 1, false,
+            PanoramaGeometry.toColumnMajor(PanoramaGeometry.mainWorldToCamera(p)), 0)
+        GLES20.glUniformMatrix3fv(pnCamRemoteLoc, 1, false,
+            PanoramaGeometry.toColumnMajor(PanoramaGeometry.remoteWorldToCamera(p)), 0)
+        GLES20.glUniform4f(pnRectLoc, rect.centerX, rect.centerY, rect.widthFraction, rect.heightFraction)
+        GLES20.glUniform4f(pnPanoLoc,
+            PanoramaGeometry.panoramaHfovRad(p),
+            PanoramaGeometry.tanHalfVfov(p),
+            PanoramaGeometry.tanHalfHfov(p),
+            p.featherFraction.coerceAtLeast(0.001f))
+        GLES20.glUniform1f(pnHasRemoteLoc, if (remoteActive && remoteHasFrame) 1f else 0f)
+
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, fullscreenVbo)
+        GLES20.glEnableVertexAttribArray(pnPosLoc)
+        GLES20.glVertexAttribPointer(pnPosLoc, 2, GLES20.GL_FLOAT, false, 4 * Float.SIZE_BYTES, 0)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GLES20.glDisableVertexAttribArray(pnPosLoc)
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
+
+        // Overlay pass binds its 2-D textures on unit 0 without selecting it.
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+    }
+
+    /**
+     * Column-major mat2 for R(−deg): the texture-space equivalent of the
+     * quad-geometry rotation the normal camera pass applies (see oesGeoRotMatrix).
+     */
+    private fun rotation2(deg: Int): FloatArray {
+        val a = Math.toRadians(-deg.toDouble())
+        val c = cos(a).toFloat()
+        val s = sin(a).toFloat()
+        return floatArrayOf(c, s, -s, c)
     }
 
     // ── GL helpers ────────────────────────────────────────────────────────
@@ -757,6 +1073,80 @@ class OpenGlOverlayAdapter @Inject constructor(
     // ── GLSL sources ─────────────────────────────────────────────────────
 
     companion object {
+
+        /** Width of the full-panorama analysis snapshot (height follows the panorama aspect). */
+        private const val ANALYSIS_WIDTH = 1280
+
+        // Panorama — vertex: vOut = output position, (0,0) top-left .. (1,1) bottom-right.
+        private const val PANO_VERT = """
+            attribute vec4 aPosition;
+            varying   vec2 vOut;
+            void main() {
+                gl_Position = aPosition;
+                vOut = vec2(aPosition.x * 0.5 + 0.5, 0.5 - aPosition.y * 0.5);
+            }
+        """
+
+        // Panorama — fragment. MUST stay in sync with domain/panorama/PanoramaGeometry.kt:
+        //  output pixel → virtual-camera rect (uRect) → panorama (pu,pv)
+        //  → cylindrical world direction → each camera's frame (uCam*) → rectilinear
+        //  projection → texture coords (rotation uRot*, then SurfaceTexture matrix uTexMat*),
+        //  feather-blended where both cameras see the point.
+        // uPano = (panoramaHfovRad, tanHalfVfov, tanHalfHfov, feather)
+        private const val PANO_FRAG = """
+            #extension GL_OES_EGL_image_external : require
+            #ifdef GL_FRAGMENT_PRECISION_HIGH
+            precision highp float;
+            #else
+            precision mediump float;
+            #endif
+            varying vec2 vOut;
+            uniform samplerExternalOES uTexMain;
+            uniform samplerExternalOES uTexRemote;
+            uniform mat4 uTexMatMain;
+            uniform mat4 uTexMatRemote;
+            uniform mat2 uRotMain;
+            uniform mat2 uRotRemote;
+            uniform mat3 uCamMain;
+            uniform mat3 uCamRemote;
+            uniform vec4 uRect;
+            uniform vec4 uPano;
+            uniform float uHasRemote;
+
+            vec2 camUv(mat3 worldToCam, vec3 d, out float w) {
+                vec3 c = worldToCam * d;
+                if (c.z <= 0.0001) { w = 0.0; return vec2(0.0); }
+                float x = (c.x / c.z) / uPano.z;
+                float y = (c.y / c.z) / uPano.y;
+                if (abs(x) > 1.0 || abs(y) > 1.0) { w = 0.0; return vec2(0.0); }
+                w = clamp((1.0 - abs(x)) / uPano.w, 0.0, 1.0);
+                return vec2((x + 1.0) * 0.5, (y + 1.0) * 0.5);
+            }
+
+            void main() {
+                vec2 p = vec2(uRect.x + (vOut.x - 0.5) * uRect.z,
+                              uRect.y + (vOut.y - 0.5) * uRect.w);
+                float theta = (p.x - 0.5) * uPano.x;
+                float yy = (0.5 - p.y) * 2.0 * uPano.y;
+                vec3 d = vec3(sin(theta), yy, cos(theta));
+
+                float wM; vec2 tM = camUv(uCamMain, d, wM);
+                float wR; vec2 tR = camUv(uCamRemote, d, wR);
+                wR *= uHasRemote;
+
+                vec3 col = vec3(0.0);
+                float sum = wM + wR;
+                if (wM > 0.0) {
+                    vec2 t = (uRotMain * (tM * 2.0 - 1.0) + 1.0) * 0.5;
+                    col += texture2D(uTexMain, (uTexMatMain * vec4(t, 0.0, 1.0)).xy).rgb * wM;
+                }
+                if (wR > 0.0) {
+                    vec2 t = (uRotRemote * (tR * 2.0 - 1.0) + 1.0) * 0.5;
+                    col += texture2D(uTexRemote, (uTexMatRemote * vec4(t, 0.0, 1.0)).xy).rgb * wR;
+                }
+                gl_FragColor = sum > 0.0 ? vec4(col / sum, 1.0) : vec4(0.0, 0.0, 0.0, 1.0);
+            }
+        """
 
         // Full-screen quad: bottom-left → bottom-right → top-left → top-right (TRIANGLE_STRIP)
         private val FULLSCREEN_QUAD = floatArrayOf(

@@ -1,5 +1,6 @@
 package com.example.salibandystreamingapp.presentation.streaming
 
+import com.example.salibandystreamingapp.presentation.panorama.PanoramaPanel
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
@@ -880,6 +881,14 @@ fun StreamingScreen(
                 onDismiss     = { showScoreClockColorDialog = false },
             )
         }
+
+        // ── StreamingAppAI: two-phone panorama panel (phone screen only) ─────
+        // Collapsed "PANO" chip; see presentation/panorama/PanoramaPanel.kt.
+        PanoramaPanel(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 56.dp, end = 12.dp)
+        )
 
         // ── Snackbar ─────────────────────────────────────────────────────────
         SnackbarHost(

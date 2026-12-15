@@ -1,0 +1,21 @@
+package com.example.salibandystreamingapp.presentation.panorama
+
+import androidx.lifecycle.ViewModel
+import com.example.salibandystreamingapp.domain.panorama.PanoramaParams
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.StateFlow
+import javax.inject.Inject
+
+/** Thin UI wrapper over the shared [PanoramaSession] for [PanoramaPanel]. */
+@HiltViewModel
+class PanoramaViewModel @Inject constructor(
+    private val session: PanoramaSession,
+) : ViewModel() {
+    val state: StateFlow<PanoramaUiState> = session.state
+
+    fun setEnabled(enabled: Boolean) = session.setEnabled(enabled)
+    fun setAutoFollow(auto: Boolean) = session.setAutoFollow(auto)
+    fun aimAt(panoramaX: Float) = session.aimAt(panoramaX)
+    fun previewParams(params: PanoramaParams) = session.updateParams(params, persist = false)
+    fun commitParams() = session.updateParams(session.state.value.params, persist = true)
+}

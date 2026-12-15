@@ -40,6 +40,7 @@ import com.example.salibandystreamingapp.domain.port.outbound.VideoEncoderPort
 import com.example.salibandystreamingapp.domain.port.outbound.YouTubeApiPort
 import com.example.salibandystreamingapp.domain.model.Player
 import com.example.salibandystreamingapp.infrastructure.streaming.ReplayBuffer
+import com.example.salibandystreamingapp.presentation.panorama.PanoramaSession
 import com.example.salibandystreamingapp.presentation.streaming.GoalSelectionStep
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineScope
@@ -131,6 +132,10 @@ class StreamingViewModel @Inject constructor(
     private val assetStoragePort: AssetStoragePort,
     private val replayStoragePort: ReplayStoragePort,
     private val savedTeamDao: SavedTeamDao,
+    // StreamingAppAI: two-phone panorama (specs/features/panorama-virtual-camera.md).
+    // Nullable with a default so existing tests that construct this ViewModel
+    // positionally keep compiling; Hilt always supplies the real singleton.
+    private val panoramaSession: PanoramaSession? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(StreamingUiState())
@@ -1021,6 +1026,12 @@ class StreamingViewModel @Inject constructor(
                             if (st.adVisible && currentAd != null) {
                                 overlayRendererPort.updateAdvertisement(currentAd)
                             }
+
+                            // Two-phone panorama: switch the compositor to stitched +
+                            // AI-cropped output if the operator turned it on. Failure
+                            // here just leaves the normal single-camera stream running.
+                            runCatching { panoramaSession?.startIfEnabled() }
+                                .onFailure { Log.w("StreamingViewModel", "Panorama start failed", it) }
                         }.isSuccess
 
                         // Fallback: if GL compositor setup failed, route camera directly
@@ -1135,6 +1146,8 @@ class StreamingViewModel @Inject constructor(
             stopReplayRequested = false
             replayBuffer.clear()
             audioEncoderPort.stop()
+            // Stop the remote-camera decoder before its compositor surface goes away.
+            panoramaSession?.stop()
             overlayRendererPort.release()
             streamPublisherPort.disconnect()
             connectionTimeoutJob?.cancel()
@@ -2360,6 +2373,7 @@ class StreamingViewModel @Inject constructor(
         replayBuffer.clear()            // prevents stale packets from bleeding into next session
         videoCapturePort.stopPreview()
         audioEncoderPort.stop()
+        panoramaSession?.stop()
         overlayRendererPort.release()
         viewModelScope.launch { streamPublisherPort.disconnect() }
     }

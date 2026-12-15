@@ -1,0 +1,100 @@
+package com.example.salibandystreamingapp.domain.panorama
+
+/**
+ * Calibration of the two-phone panorama rig (both phones on one tripod, landscape,
+ * side by side, sharing roughly the same optical centre — see
+ * specs/features/panorama-virtual-camera.md).
+ *
+ * Because the two cameras only differ by rotation, these few numbers fully describe
+ * the stitch. The same values drive both [PanoramaGeometry] (Kotlin, used by tests
+ * and the AI) and the compositor's stitching shader, so the two never disagree.
+ */
+data class PanoramaParams(
+    /** Horizontal field of view of each camera's 16:9 output, in degrees. */
+    val hfovDeg: Float = 70f,
+    /** Width / height of each camera frame (16:9 = 1.777…). */
+    val cameraAspect: Float = 16f / 9f,
+    /** Angle between the two phones' viewing directions, in degrees. Overlap = hfov − yawSeparation. */
+    val yawSeparationDeg: Float = 50f,
+    /** True when the main (streaming) phone films the LEFT half of the court. */
+    val mainIsLeft: Boolean = true,
+    /** Fine trim: how much the remote phone looks up (+) / down (−) relative to the main phone. */
+    val remotePitchDeg: Float = 0f,
+    /** Fine trim: roll of the remote phone relative to the main phone (+ = counter-clockwise). */
+    val remoteRollDeg: Float = 0f,
+    /** Rotation (0/90/180/270, CW) needed to make the main camera frame upright. */
+    val mainRotationDeg: Int = 0,
+    /** Rotation (0/90/180/270, CW) needed to make the remote camera frame upright (sent by the camera phone). */
+    val remoteRotationDeg: Int = 0,
+    /** Width of the seam blend, as a fraction of a camera's half-width (0..1). */
+    val featherFraction: Float = 0.15f,
+)
+
+/**
+ * The virtual camera: a crop window in panorama coordinates (0..1, origin top-left).
+ * [widthFraction]/[heightFraction] are the crop's size as fractions of the panorama.
+ */
+data class VirtualCameraRect(
+    val centerX: Float,
+    val centerY: Float,
+    val widthFraction: Float,
+    val heightFraction: Float,
+) {
+    val left: Float get() = centerX - widthFraction / 2f
+    val top: Float get() = centerY - heightFraction / 2f
+    val right: Float get() = centerX + widthFraction / 2f
+    val bottom: Float get() = centerY + heightFraction / 2f
+
+    companion object {
+        val FULL = VirtualCameraRect(0.5f, 0.5f, 1f, 1f)
+    }
+}
+
+/**
+ * A small, full-panorama RGBA image (rows top-down, 4 bytes per pixel) read back
+ * from the compositor for the AI and the operator mini-map.
+ */
+class AnalysisFrame(
+    val width: Int,
+    val height: Int,
+    val rgba: ByteArray,
+    val timestampMs: Long,
+)
+
+enum class DetectionKind { PERSON, BALL }
+
+/** One detected object; box centre and size are normalised panorama coordinates (0..1, top-left origin). */
+data class Detection(
+    val kind: DetectionKind,
+    val confidence: Float,
+    val centerX: Float,
+    val centerY: Float,
+    val width: Float,
+    val height: Float,
+)
+
+/** Activity profile from [MotionActivityAnalyzer]: per-column motion energy over the court band. */
+class MotionProfile(
+    val columnEnergy: FloatArray,
+    val totalEnergy: Float,
+)
+
+enum class FocusSource { BALL, PLAYERS, MOTION, MANUAL }
+
+/** Where the virtual camera should look, and how wide it should frame. */
+data class FocusTarget(
+    val x: Float,
+    val y: Float,
+    val widthFraction: Float,
+    val source: FocusSource,
+)
+
+enum class RemoteCameraState { IDLE, WAITING, CONNECTED, ERROR }
+
+/** What the camera phone tells the main phone about its video (VideoLinkProtocol META message). */
+data class RemoteCameraInfo(
+    val width: Int,
+    val height: Int,
+    val rotationDeg: Int,
+    val hfovDeg: Float,
+)

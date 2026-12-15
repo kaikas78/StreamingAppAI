@@ -1,0 +1,252 @@
+package com.example.salibandystreamingapp.presentation.panorama
+
+import android.graphics.Bitmap
+import android.util.Log
+import com.example.salibandystreamingapp.domain.panorama.ActionFocusEstimator
+import com.example.salibandystreamingapp.domain.panorama.AnalysisFrame
+import com.example.salibandystreamingapp.domain.panorama.Detection
+import com.example.salibandystreamingapp.domain.panorama.FocusSource
+import com.example.salibandystreamingapp.domain.panorama.FocusTarget
+import com.example.salibandystreamingapp.domain.panorama.MotionActivityAnalyzer
+import com.example.salibandystreamingapp.domain.panorama.PanoramaGeometry
+import com.example.salibandystreamingapp.domain.panorama.PanoramaParams
+import com.example.salibandystreamingapp.domain.panorama.RemoteCameraState
+import com.example.salibandystreamingapp.domain.panorama.VideoLinkProtocol
+import com.example.salibandystreamingapp.domain.panorama.VirtualCameraController
+import com.example.salibandystreamingapp.domain.panorama.VirtualCameraRect
+import com.example.salibandystreamingapp.domain.port.outbound.ObjectDetectorPort
+import com.example.salibandystreamingapp.domain.port.outbound.PanoramaCompositorPort
+import com.example.salibandystreamingapp.domain.port.outbound.RemoteCameraReceiverPort
+import com.example.salibandystreamingapp.infrastructure.camera.CameraFovEstimator
+import com.example.salibandystreamingapp.infrastructure.storage.PanoramaSettingsStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.nio.ByteBuffer
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.math.abs
+
+private const val TAG = "PanoramaSession"
+
+data class PanoramaUiState(
+    /** The persisted on/off switch — takes effect at the next stream start. */
+    val enabledSetting: Boolean = false,
+    /** True while a live stream is actually running in panorama mode. */
+    val active: Boolean = false,
+    val remoteState: RemoteCameraState = RemoteCameraState.IDLE,
+    val localAddresses: List<String> = emptyList(),
+    val port: Int = VideoLinkProtocol.DEFAULT_PORT,
+    val params: PanoramaParams = PanoramaParams(),
+    val autoFollow: Boolean = true,
+    val rect: VirtualCameraRect = VirtualCameraRect.FULL,
+    val focusSource: FocusSource? = null,
+    val detectorAvailable: Boolean = false,
+    val miniMap: Bitmap? = null,
+    val detections: List<Detection> = emptyList(),
+)
+
+/**
+ * Main-phone orchestrator for two-phone panorama streaming.
+ *
+ * Started by StreamingViewModel right after the GL compositor is initialised, and
+ * stopped right before it's released. While running it:
+ *  1. switches the compositor into panorama mode and starts the remote-camera
+ *     receiver, decoding into the compositor's remote surface;
+ *  2. runs the AI loop on compositor analysis frames (motion + optional detector
+ *     → [ActionFocusEstimator]);
+ *  3. ticks the [VirtualCameraController] at ~30 Hz and pushes the crop to the
+ *     compositor;
+ *  4. publishes [state] for the operator panel (mini-map, status, calibration).
+ *
+ * A @Singleton rather than a ViewModel so StreamingViewModel (stream lifecycle)
+ * and PanoramaViewModel (operator panel) share one instance.
+ */
+@Singleton
+class PanoramaSession @Inject constructor(
+    private val compositor: PanoramaCompositorPort,
+    private val receiver: RemoteCameraReceiverPort,
+    private val detector: ObjectDetectorPort,
+    private val settings: PanoramaSettingsStore,
+    private val fovEstimator: CameraFovEstimator,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val _state = MutableStateFlow(PanoramaUiState())
+    val state: StateFlow<PanoramaUiState> = _state.asStateFlow()
+
+    private var sessionJob: Job? = null
+    private val controller = VirtualCameraController()   // guarded by synchronized(controller)
+    private val estimator = ActionFocusEstimator()
+    private val motion = MotionActivityAnalyzer()
+    @Volatile private var latestTarget: FocusTarget? = null
+    @Volatile private var detectorAvailable = false
+    private var lastMiniMapMs = 0L
+    private val t0 = System.nanoTime()
+    private fun nowSec(): Double = (System.nanoTime() - t0) / 1e9
+
+    init {
+        scope.launch {
+            val enabled = settings.isEnabled()
+            val auto = settings.isAutoFollow()
+            val params = settings.getParams(fovEstimator.backCameraHfovDeg())
+            _state.update { it.copy(enabledSetting = enabled, autoFollow = auto, params = params) }
+        }
+    }
+
+    /**
+     * Turns panorama mode on for the current stream if the operator enabled it.
+     * Call after OverlayRendererPort.initialize(). Returns true if panorama is running.
+     */
+    suspend fun startIfEnabled(): Boolean {
+        if (!settings.isEnabled()) return false
+        stop()
+        val params = settings.getParams(fovEstimator.backCameraHfovDeg())
+        val surface = withContext(Dispatchers.IO) { compositor.enablePanorama(params, 1920, 1080) }
+        if (surface == null) {
+            Log.w(TAG, "Compositor could not enter panorama mode — streaming single camera")
+            return false
+        }
+        receiver.start(VideoLinkProtocol.DEFAULT_PORT, surface)
+        synchronized(controller) {
+            controller.reset(0.5f, 0.9f)
+            controller.allowedRange = PanoramaGeometry.mainCoverage(params)
+        }
+        estimator.reset()
+        motion.reset()
+        latestTarget = null
+
+        val job = Job(scope.coroutineContext[Job])
+        sessionJob = job
+        val s = CoroutineScope(scope.coroutineContext + job)
+
+        val autoFollow = settings.isAutoFollow()
+        _state.update {
+            it.copy(
+                active = true,
+                params = params,
+                autoFollow = autoFollow,
+                localAddresses = receiver.localAddresses(),
+                rect = VirtualCameraRect.FULL,
+            )
+        }
+
+        receiver.state.onEach { st ->
+            val connected = st == RemoteCameraState.CONNECTED
+            compositor.setRemoteFeedActive(connected)
+            synchronized(controller) {
+                controller.allowedRange = if (connected) 0f..1f else PanoramaGeometry.mainCoverage(_state.value.params)
+            }
+            _state.update { it.copy(remoteState = st, localAddresses = receiver.localAddresses()) }
+        }.launchIn(s)
+
+        // The camera phone tells us how its frames must be rotated.
+        receiver.remoteInfo.filterNotNull().onEach { info ->
+            val p = _state.value.params
+            if (p.remoteRotationDeg != info.rotationDeg) updateParams(p.copy(remoteRotationDeg = info.rotationDeg), persist = false)
+        }.launchIn(s)
+
+        // AI loop. conflate(): if analysis is slower than the ~10 fps snapshots, skip stale ones.
+        s.launch {
+            detectorAvailable = detector.isAvailable   // loads the model (off the main thread)
+            _state.update { it.copy(detectorAvailable = detectorAvailable) }
+            compositor.analysisFrames.conflate().collect { frame -> analyze(frame) }
+        }
+
+        // Virtual-camera ticker.
+        s.launch {
+            var last = nowSec()
+            var lastPublished = VirtualCameraRect.FULL
+            while (isActive) {
+                delay(33)
+                val now = nowSec()
+                val dt = (now - last).toFloat()
+                last = now
+                val st = _state.value
+                val out = synchronized(controller) {
+                    controller.update(if (st.autoFollow) latestTarget else null, dt, now)
+                }
+                val rect = PanoramaGeometry.fitRect(out.x, out.y, out.widthFraction, st.params, 16f / 9f)
+                compositor.setVirtualCamera(rect)
+                if (abs(rect.centerX - lastPublished.centerX) > 0.003f ||
+                    abs(rect.widthFraction - lastPublished.widthFraction) > 0.003f ||
+                    st.focusSource != out.source
+                ) {
+                    lastPublished = rect
+                    _state.update { it.copy(rect = rect, focusSource = out.source) }
+                }
+            }
+        }
+        return true
+    }
+
+    /** Stops panorama mode. Call BEFORE OverlayRendererPort.release() so the decoder stops first. */
+    fun stop() {
+        sessionJob?.cancel()
+        sessionJob = null
+        receiver.stop()
+        compositor.disablePanorama()
+        latestTarget = null
+        _state.update {
+            it.copy(active = false, remoteState = RemoteCameraState.IDLE, miniMap = null,
+                detections = emptyList(), focusSource = null)
+        }
+    }
+
+    // ── operator actions ──────────────────────────────────────────────────
+
+    fun setEnabled(enabled: Boolean) {
+        _state.update { it.copy(enabledSetting = enabled) }
+        scope.launch { settings.setEnabled(enabled) }
+    }
+
+    fun setAutoFollow(auto: Boolean) {
+        _state.update { it.copy(autoFollow = auto) }
+        scope.launch { settings.setAutoFollow(auto) }
+    }
+
+    /** Tap on the mini-map: aim there for a few seconds, then auto-follow resumes. */
+    fun aimAt(panoramaX: Float) {
+        synchronized(controller) { controller.aimAt(panoramaX, nowSec()) }
+    }
+
+    fun updateParams(params: PanoramaParams, persist: Boolean) {
+        _state.update { it.copy(params = params) }
+        compositor.updatePanoramaParams(params)
+        if (_state.value.remoteState != RemoteCameraState.CONNECTED) {
+            synchronized(controller) { controller.allowedRange = PanoramaGeometry.mainCoverage(params) }
+        }
+        if (persist) scope.launch { settings.saveParams(params) }
+    }
+
+    // ── AI ────────────────────────────────────────────────────────────────
+
+    private fun analyze(frame: AnalysisFrame) {
+        try {
+            val m = motion.analyze(frame)
+            val dets = if (detectorAvailable) detector.detect(frame) else emptyList()
+            latestTarget = estimator.estimate(dets, m, frame.timestampMs)
+
+            if (frame.timestampMs - lastMiniMapMs >= 250) {
+                lastMiniMapMs = frame.timestampMs
+                val bmp = Bitmap.createBitmap(frame.width, frame.height, Bitmap.Config.ARGB_8888)
+                bmp.copyPixelsFromBuffer(ByteBuffer.wrap(frame.rgba))   // ARGB_8888 is RGBA in memory
+                _state.update { it.copy(miniMap = bmp, detections = dets) }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Analysis failed", e)
+        }
+    }
+}

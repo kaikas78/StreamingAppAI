@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -80,6 +81,7 @@ import java.util.Locale
 fun GameSelectionScreen(
     onGameSelected: (Game) -> Unit,
     onNavigateToSettings: () -> Unit,
+    onNavigateToCameraPhone: () -> Unit = {},
     viewModel: GameSelectionViewModel = hiltViewModel()
 ) {
     val uiState           by viewModel.uiState.collectAsState()
@@ -104,6 +106,10 @@ fun GameSelectionScreen(
                         IconButton(onClick = { viewModel.loadGames() }) {
                             Icon(Icons.Default.Refresh, contentDescription = "Refresh")
                         }
+                    }
+                    // StreamingAppAI: use this phone as the second (sending) camera of a panorama rig.
+                    IconButton(onClick = onNavigateToCameraPhone) {
+                        Icon(Icons.Default.Videocam, contentDescription = "Camera phone (panorama)")
                     }
                     IconButton(onClick = onNavigateToSettings) {
                         Icon(Icons.Default.Settings, contentDescription = "Settings")

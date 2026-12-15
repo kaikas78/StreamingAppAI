@@ -106,6 +106,9 @@ dependencies {
     // USB/UVC external camera
     implementation(libs.uvc.android)
 
+    // StreamingAppAI: optional YOLO detector for panorama auto-follow
+    implementation(libs.litert)
+
     // Unit tests
     testImplementation(libs.junit.jupiter.api)
     testRuntimeOnly(libs.junit.jupiter.engine)

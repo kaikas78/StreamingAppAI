@@ -1,0 +1,72 @@
+package com.example.salibandystreamingapp.domain.port.outbound
+
+import com.example.salibandystreamingapp.domain.panorama.AnalysisFrame
+import com.example.salibandystreamingapp.domain.panorama.Detection
+import com.example.salibandystreamingapp.domain.panorama.PanoramaParams
+import com.example.salibandystreamingapp.domain.panorama.RemoteCameraInfo
+import com.example.salibandystreamingapp.domain.panorama.RemoteCameraState
+import com.example.salibandystreamingapp.domain.panorama.VirtualCameraRect
+import com.example.salibandystreamingapp.domain.platform.PlatformSurface
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * Panorama extension of the GL compositor (implemented by the same object as
+ * [OverlayRendererPort]). All calls are no-ops until [OverlayRendererPort.initialize]
+ * has run, and [OverlayRendererPort.release] turns panorama mode off again.
+ */
+interface PanoramaCompositorPort {
+    /**
+     * Switch the camera pass from "local camera full-frame" to "stitched panorama
+     * cropped by the virtual camera". Returns the surface the remote-camera decoder
+     * must render into. Blocks briefly on the GL thread.
+     */
+    fun enablePanorama(params: PanoramaParams, remoteWidth: Int, remoteHeight: Int): PlatformSurface?
+
+    fun updatePanoramaParams(params: PanoramaParams)
+
+    fun setVirtualCamera(rect: VirtualCameraRect)
+
+    /** Call with false when the remote feed is lost so its stale last frame isn't stitched in. */
+    fun setRemoteFeedActive(active: Boolean)
+
+    /** Full-panorama snapshots (~10 fps) for the AI and the operator mini-map. Only while panorama is enabled. */
+    val analysisFrames: SharedFlow<AnalysisFrame>
+
+    fun disablePanorama()
+}
+
+/** Main phone side of the two-phone link: accepts the camera phone and decodes its video into a surface. */
+interface RemoteCameraReceiverPort {
+    val state: StateFlow<RemoteCameraState>
+    val remoteInfo: StateFlow<RemoteCameraInfo?>
+
+    /** Start listening on [port]; decoded frames are rendered into [output]. */
+    fun start(port: Int, output: PlatformSurface)
+
+    fun stop()
+
+    /** This phone's IPv4 addresses, for the operator to type into the camera phone. */
+    fun localAddresses(): List<String>
+}
+
+/** Camera phone side: encodes the camera and pushes it to the main phone, reconnecting automatically. */
+interface RemoteCameraSenderPort {
+    val state: StateFlow<RemoteCameraState>
+
+    /** Configure the encoder; returns the surface the camera must draw into. */
+    fun prepare(width: Int, height: Int, bitrateBps: Int, frameRate: Int): PlatformSurface
+
+    fun connect(host: String, port: Int, info: RemoteCameraInfo)
+
+    fun stop()
+}
+
+/** Finds people and the ball in a panorama analysis frame. */
+interface ObjectDetectorPort {
+    /** False when no model is bundled; callers then fall back to motion-only following. */
+    val isAvailable: Boolean
+
+    /** Blocking; run off the main thread. */
+    fun detect(frame: AnalysisFrame): List<Detection>
+}
