@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.example.salibandystreamingapp.domain.panorama.PanoramaParams
 import kotlinx.coroutines.flow.first
@@ -28,6 +29,7 @@ class PanoramaSettingsStore @Inject constructor(
         val YAW_SEPARATION = floatPreferencesKey("pano_yaw_separation_deg")
         val REMOTE_PITCH   = floatPreferencesKey("pano_remote_pitch_deg")
         val REMOTE_ROLL    = floatPreferencesKey("pano_remote_roll_deg")
+        val REMOTE_ROTATION = intPreferencesKey("pano_remote_rotation_deg")
         val LAST_HOST      = stringPreferencesKey("pano_last_main_phone_host")
     }
 
@@ -47,6 +49,7 @@ class PanoramaSettingsStore @Inject constructor(
             mainIsLeft = p[Keys.MAIN_IS_LEFT] ?: d.mainIsLeft,
             remotePitchDeg = p[Keys.REMOTE_PITCH] ?: d.remotePitchDeg,
             remoteRollDeg = p[Keys.REMOTE_ROLL] ?: d.remoteRollDeg,
+            remoteRotationDeg = p[Keys.REMOTE_ROTATION] ?: d.remoteRotationDeg,
         )
     }
 
@@ -57,6 +60,7 @@ class PanoramaSettingsStore @Inject constructor(
             it[Keys.MAIN_IS_LEFT] = params.mainIsLeft
             it[Keys.REMOTE_PITCH] = params.remotePitchDeg
             it[Keys.REMOTE_ROLL] = params.remoteRollDeg
+            it[Keys.REMOTE_ROTATION] = params.remoteRotationDeg
         }
     }
 

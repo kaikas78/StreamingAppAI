@@ -28,7 +28,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.conflate
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
@@ -152,11 +151,9 @@ class PanoramaSession @Inject constructor(
             _state.update { it.copy(remoteState = st, localAddresses = receiver.localAddresses()) }
         }.launchIn(s)
 
-        // The camera phone tells us how its frames must be rotated.
-        receiver.remoteInfo.filterNotNull().onEach { info ->
-            val p = _state.value.params
-            if (p.remoteRotationDeg != info.rotationDeg) updateParams(p.copy(remoteRotationDeg = info.rotationDeg), persist = false)
-        }.launchIn(s)
+        // Remote rotation is an operator setting (PANO panel → "Rotate other phone"),
+        // not taken from the camera phone's META: its encoded frames are already
+        // upright for a landscape phone, so the right value is normally 0.
 
         // AI loop. conflate(): if analysis is slower than the ~10 fps snapshots, skip stale ones.
         s.launch {

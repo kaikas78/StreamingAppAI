@@ -195,6 +195,14 @@ private fun Calibration(p: PanoramaParams, vm: PanoramaViewModel) {
         FilterChip(selected = !p.mainIsLeft, onClick = { vm.previewParams(p.copy(mainIsLeft = false)); vm.commitParams() },
             label = { Text("right half", fontSize = 11.sp) })
     }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Other phone picture: ${p.remoteRotationDeg}°", color = text, fontSize = 11.sp)
+        FilterChip(
+            selected = false,
+            onClick = { vm.previewParams(p.copy(remoteRotationDeg = (p.remoteRotationDeg + 90) % 360)); vm.commitParams() },
+            label = { Text("Rotate 90°", fontSize = 11.sp) },
+        )
+    }
     LabeledSlider("Angle between phones", p.yawSeparationDeg, 0f..120f, "°",
         { vm.previewParams(p.copy(yawSeparationDeg = it)) }, vm::commitParams)
     LabeledSlider("Field of view", p.hfovDeg, 40f..125f, "°",

@@ -81,7 +81,12 @@ class CameraPhoneViewModel @Inject constructor(
                 val info = RemoteCameraInfo(
                     width = WIDTH,
                     height = HEIGHT,
-                    rotationDeg = videoCapture.getVideoRotationDegrees(),
+                    // Always 0: the encoder ignores the camera's buffer-rotation tag,
+                    // so encoded frames are already in sensor (landscape) orientation —
+                    // the same orientation the main phone's own camera ends up in after
+                    // its compositor correction. Sending SENSOR_ORIENTATION (90) here
+                    // made the main phone turn this picture sideways.
+                    rotationDeg = 0,
                     hfovDeg = fovEstimator.backCameraHfovDeg() ?: 70f,
                 )
                 sender.connect(host, VideoLinkProtocol.DEFAULT_PORT, info)
