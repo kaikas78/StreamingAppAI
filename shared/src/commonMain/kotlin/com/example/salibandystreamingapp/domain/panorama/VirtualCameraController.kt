@@ -10,7 +10,14 @@ import kotlin.math.abs
  *    and never overshoot;
  *  - a hard **max pan / zoom speed** so a mis-detection can't whip the picture
  *    across the court;
- *  - **manual override**: [aimAt] wins over auto-follow for [Config.manualHoldSec].
+ *  - **manual override**: [aimAt] wins over auto-follow for [Config.manualHoldSec];
+ *  - **slow vertical following** that keeps the players vertically centred, like
+ *    the operator in the O2U18 footage (who barely tilts).
+ *
+ * Defaults are calibrated from 11 manually filmed O2U18 games
+ * (training/tools/analyze_camerawork.py, training/camerawork_report.json):
+ * the operator lets play drift ±13–20 % of the frame off-centre before panning,
+ * pans at most ~1 frame width/s, rarely zooms and hardly tilts.
  *
  * Pure logic; time is passed in so it is fully unit-testable. Not thread-safe —
  * call from one coroutine.
@@ -22,21 +29,26 @@ class VirtualCameraController(config: Config = Config()) {
 
     data class Config(
         /** Dead zone half-width as a fraction of the current crop width. */
-        val deadZoneFraction: Float = 0.06f,
-        /** Relative width change below which zoom stays put. */
-        val zoomDeadZone: Float = 0.12f,
-        val smoothTimeSec: Float = 0.35f,
+        val deadZoneFraction: Float = 0.10f,
+        /** Relative width change below which zoom stays put (operator zooms rarely). */
+        val zoomDeadZone: Float = 0.25f,
+        val smoothTimeSec: Float = 0.5f,
         /** Panorama widths per second. */
-        val maxPanSpeed: Float = 1.0f,
-        /** Crop-width fraction per second. */
-        val maxZoomSpeed: Float = 0.40f,
+        val maxPanSpeed: Float = 0.9f,
+        /** Crop-width fraction per second (operator: slow, ~0.12/s at p95). */
+        val maxZoomSpeed: Float = 0.15f,
         /** Narrowest crop (most zoom). Kept wide so most players stay in view. */
         val minWidth: Float = 0.50f,
         /** Widest crop; PanoramaGeometry.fitRect further limits it to the panorama height. */
         val maxWidth: Float = 1.0f,
         val manualHoldSec: Float = 5f,
-        /** Vertical centre of the crop (court is usually slightly below the image centre). */
+        /** Initial vertical centre of the crop (panorama units, 0 = top). */
         val centerY: Float = 0.55f,
+        /** Vertical target changes smaller than this (panorama heights) are ignored. */
+        val tiltDeadZone: Float = 0.06f,
+        /** Panorama heights per second (operator tilts very little). */
+        val maxTiltSpeed: Float = 0.06f,
+        val tiltSmoothTimeSec: Float = 1.5f,
     )
 
     data class Output(val x: Float, val y: Float, val widthFraction: Float, val source: FocusSource?)
@@ -47,6 +59,9 @@ class VirtualCameraController(config: Config = Config()) {
     private var vw = 0f
     private var lockedX = 0.5f
     private var lockedW = config.maxWidth
+    private var y = config.centerY
+    private var vy = 0f
+    private var lockedY = config.centerY
     private var lastSource: FocusSource? = null
 
     private var manualX: Float? = null
@@ -60,6 +75,7 @@ class VirtualCameraController(config: Config = Config()) {
         x = centerX; lockedX = centerX
         w = widthFraction.coerceIn(config.minWidth, config.maxWidth); lockedW = w
         vx = 0f; vw = 0f
+        y = config.centerY; lockedY = y; vy = 0f
         manualX = null; manualW = null; manualUntilSec = Double.NEGATIVE_INFINITY
         lastSource = null
     }
@@ -74,7 +90,7 @@ class VirtualCameraController(config: Config = Config()) {
     fun isManualActive(nowSec: Double): Boolean = nowSec < manualUntilSec
 
     fun update(target: FocusTarget?, dtSec: Float, nowSec: Double): Output {
-        if (dtSec <= 0f) return Output(x, config.centerY, w, lastSource)
+        if (dtSec <= 0f) return Output(x, y, w, lastSource)
 
         val manual = isManualActive(nowSec)
         val (wantX, wantW, source) = when {
@@ -94,20 +110,29 @@ class VirtualCameraController(config: Config = Config()) {
             if (abs(cw - lockedW) > config.zoomDeadZone * lockedW) lockedW = cw
         }
 
-        val nx = smoothDamp(x, lockedX, vx, config.maxPanSpeed, dtSec)
-        x = nx.first; vx = nx.second
-        val nw = smoothDamp(w, lockedW, vw, config.maxZoomSpeed, dtSec)
-        w = nw.first; vw = nw.second
+        // Vertical: follow the players' height only on auto targets, slowly.
+        if (!manual && target != null && abs(target.y - lockedY) > config.tiltDeadZone) {
+            lockedY = target.y.coerceIn(0f, 1f)
+        }
 
-        return Output(x, config.centerY, w, source)
+        val nx = smoothDamp(x, lockedX, vx, config.maxPanSpeed, dtSec, config.smoothTimeSec)
+        x = nx.first; vx = nx.second
+        val nw = smoothDamp(w, lockedW, vw, config.maxZoomSpeed, dtSec, config.smoothTimeSec)
+        w = nw.first; vw = nw.second
+        val ny = smoothDamp(y, lockedY, vy, config.maxTiltSpeed, dtSec, config.tiltSmoothTimeSec)
+        y = ny.first; vy = ny.second
+
+        return Output(x, y, w, source)
     }
 
     /**
      * Critically damped spring towards [target] with a hard per-step speed cap.
      * Returns (newValue, newVelocity). Never overshoots.
      */
-    private fun smoothDamp(current: Float, target: Float, velocity: Float, maxSpeed: Float, dt: Float): Pair<Float, Float> {
-        val omega = 2f / config.smoothTimeSec
+    private fun smoothDamp(
+        current: Float, target: Float, velocity: Float, maxSpeed: Float, dt: Float, smoothTime: Float,
+    ): Pair<Float, Float> {
+        val omega = 2f / smoothTime
         val k = omega * dt
         val exp = 1f / (1f + k + 0.48f * k * k + 0.235f * k * k * k)
         val change = current - target

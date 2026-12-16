@@ -13,9 +13,10 @@ import kotlin.math.abs
  *  3. **Motion**: the centroid of [MotionProfile] when there's enough activity.
  *  4. Nothing → null (the controller holds its position).
  *
- * **Framing width**: zoomed out, wide enough for most players. It uses the spread
- * between the 10th and 90th percentile of on-court players plus a margin, and is
- * never narrower than [Config.minWidth]. This also applies when following the
+ * **Framing width**: zoomed out, wide enough for most players. The spread between
+ * the 10th and 90th percentile of on-court players fills [Config.spreadShareOfFrame]
+ * of the frame (≈44 %, as in the operator's footage), never narrower than
+ * [Config.minWidth]. This also applies when following the
  * ball: the camera doesn't zoom in on the ball carrier.
  *
  * **Lead room**: the frame centre is shifted *ahead* of the subject in the
@@ -48,8 +49,11 @@ class ActionFocusEstimator(config: Config = Config()) {
         /** Player-spread quantiles the frame should contain ("most players"). */
         val spreadLow: Float = 0.10f,
         val spreadHigh: Float = 0.90f,
-        /** Extra room each side of the player spread, as a fraction of panorama width. */
-        val spreadMargin: Float = 0.08f,
+        /**
+         * Share of the frame width the players' 10–90 % spread should fill. Measured from the
+         * operator's footage: moving players' IQR ≈ 23 % of the frame ⇒ 10–90 % ≈ 44 %.
+         */
+        val spreadShareOfFrame: Float = 0.44f,
         /** Max shift of the frame centre ahead of the subject, as a fraction of frame width (0 = off). */
         val leadFraction: Float = 0.22f,
         /** How far ahead (seconds of current speed) to aim before the cap applies. */
@@ -88,8 +92,10 @@ class ActionFocusEstimator(config: Config = Config()) {
                 onCourt(it.centerY + it.height / 2f, c)
         }
         val xs = players.map { it.centerX }.sorted()
+        // Operator keeps the players vertically centred, so frame height follows them.
+        val playersY: Float? = if (players.isNotEmpty()) quantile(players.map { it.centerY }.sorted(), 0.5f) else null
         val playersWidth: Float? = if (players.size >= c.minPlayers) {
-            (quantile(xs, c.spreadHigh) - quantile(xs, c.spreadLow) + 2f * c.spreadMargin)
+            ((quantile(xs, c.spreadHigh) - quantile(xs, c.spreadLow)) / c.spreadShareOfFrame)
                 .coerceIn(c.minWidth, c.maxWidth)
         } else null
 
@@ -110,14 +116,14 @@ class ActionFocusEstimator(config: Config = Config()) {
         val source: FocusSource
         when {
             lastBallAtMs != Long.MIN_VALUE && nowMs - lastBallAtMs <= c.ballHoldMs -> {
-                subjectX = lastBallX; subjectY = lastBallY
+                subjectX = lastBallX; subjectY = playersY ?: lastBallY
                 width = playersWidth ?: c.minWidth
                 source = FocusSource.BALL
             }
             playersWidth != null -> {
                 val median = quantile(xs, 0.5f)
                 subjectX = if (motionX != null) median * (1f - c.motionBlend) + motionX * c.motionBlend else median
-                subjectY = quantile(players.map { it.centerY }.sorted(), 0.5f)
+                subjectY = playersY ?: 0.55f
                 width = playersWidth
                 source = FocusSource.PLAYERS
             }

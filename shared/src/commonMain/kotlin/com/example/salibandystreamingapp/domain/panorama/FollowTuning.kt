@@ -14,11 +14,13 @@ data class FollowTuning(
 ) {
     fun controllerConfig(base: VirtualCameraController.Config = VirtualCameraController.Config()): VirtualCameraController.Config {
         val s = speed.coerceIn(0f, 1f)
+        // Calibrated so the default (0.7) behaves like the O2U18 operator measured in
+        // training/camerawork_report.json, a bit snappier; 1.0 = fast breaks.
         return base.copy(
-            smoothTimeSec = lerp(0.9f, 0.2f, s),
-            maxPanSpeed = lerp(0.3f, 1.6f, s),
-            deadZoneFraction = lerp(0.12f, 0.04f, s),
-            maxZoomSpeed = lerp(0.2f, 0.6f, s),
+            smoothTimeSec = lerp(1.2f, 0.25f, s),
+            maxPanSpeed = lerp(0.3f, 1.2f, s),
+            deadZoneFraction = lerp(0.18f, 0.06f, s),
+            maxZoomSpeed = lerp(0.06f, 0.2f, s),
             minWidth = minWidth.coerceIn(0.2f, 1f),
         )
     }

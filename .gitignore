@@ -18,3 +18,9 @@ build/
 .externalNativeBuild
 .cxx
 local.properties
+
+# StreamingAppAI training material (large, and the players are minors — keep private, out of git)
+/videos/
+/training/out/
+/training/peek/
+/training/out_log.txt

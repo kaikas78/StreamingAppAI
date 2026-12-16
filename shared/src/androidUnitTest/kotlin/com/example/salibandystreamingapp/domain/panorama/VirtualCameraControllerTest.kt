@@ -91,6 +91,23 @@ class VirtualCameraControllerTest {
     }
 
     @Test
+    fun `vertical framing follows the players slowly`() {
+        val c = VirtualCameraController(config).apply { reset(0.5f, 0.6f) }
+        val up = FocusTarget(0.5f, 0.35f, 0.6f, FocusSource.PLAYERS)
+        val after1s = c.run(up, 1f)
+        assertTrue(abs(after1s.y - config.centerY) <= config.maxTiltSpeed * 1f + 1e-4f)
+        val after10s = c.run(up, 10f, startSec = 1.0)
+        assertEquals(0.35f, after10s.y, 2e-3f)
+    }
+
+    @Test
+    fun `small vertical changes are ignored`() {
+        val c = VirtualCameraController(config).apply { reset(0.5f, 0.6f) }
+        val out = c.run(FocusTarget(0.5f, config.centerY + config.tiltDeadZone * 0.5f, 0.6f, FocusSource.PLAYERS), 5f)
+        assertEquals(config.centerY, out.y, 1e-5f)
+    }
+
+    @Test
     fun `higher follow speed reaches a far target sooner`() {
         val slow = VirtualCameraController(FollowTuning(speed = 0f).controllerConfig()).apply { reset(0.2f, 0.6f) }
         val fast = VirtualCameraController(FollowTuning(speed = 1f).controllerConfig()).apply { reset(0.2f, 0.6f) }
