@@ -19,6 +19,11 @@ class PanoramaViewModel @Inject constructor(
     fun aimAt(panoramaX: Float) = session.aimAt(panoramaX)
     fun previewParams(params: PanoramaParams) = session.updateParams(params, persist = false)
     fun commitParams() = session.updateParams(session.state.value.params, persist = true)
+    /** Turns the other phone's picture a further 90° clockwise (0 → 90 → 180 → 270 → 0). Applies live and is saved. */
+    fun rotateRemote90() {
+        val p = session.state.value.params
+        session.updateParams(p.copy(remoteRotationDeg = (p.remoteRotationDeg + 90) % 360), persist = true)
+    }
     fun previewTuning(tuning: FollowTuning) = session.updateTuning(tuning, persist = false)
     fun commitTuning() = session.updateTuning(session.state.value.tuning, persist = true)
 }

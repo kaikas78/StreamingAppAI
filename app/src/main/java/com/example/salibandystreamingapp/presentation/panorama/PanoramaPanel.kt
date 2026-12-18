@@ -19,7 +19,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.RotateRight
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -86,6 +91,13 @@ fun PanoramaPanel(
             if (st.active) {
                 Text(st.focusSource?.name ?: "—", color = text.copy(alpha = 0.7f), fontSize = 11.sp)
             }
+            if (st.enabledSetting) {
+                // One-tap fix for a sideways / upside-down second-phone picture.
+                IconButton(onClick = viewModel::rotateRemote90, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Filled.RotateRight, contentDescription = "Rotate other phone's picture 90°", tint = text)
+                }
+                Text("${st.params.remoteRotationDeg}°", color = text.copy(alpha = 0.7f), fontSize = 11.sp)
+            }
         }
 
         if (!expanded) return@Column
@@ -112,6 +124,13 @@ fun PanoramaPanel(
                     else "Turns off when the stream is stopped.",
                     color = text.copy(alpha = 0.7f), fontSize = 11.sp,
                 )
+            }
+
+            if (st.enabledSetting) {
+                Button(onClick = viewModel::rotateRemote90) {
+                    Icon(Icons.Filled.RotateRight, contentDescription = null)
+                    Text("  Rotate other phone's picture 90°  (now ${st.params.remoteRotationDeg}°)", fontSize = 12.sp)
+                }
             }
 
             if (st.active) {
@@ -201,14 +220,6 @@ private fun Calibration(p: PanoramaParams, vm: PanoramaViewModel) {
             label = { Text("left half", fontSize = 11.sp) })
         FilterChip(selected = !p.mainIsLeft, onClick = { vm.previewParams(p.copy(mainIsLeft = false)); vm.commitParams() },
             label = { Text("right half", fontSize = 11.sp) })
-    }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("Other phone picture: ${p.remoteRotationDeg}°", color = text, fontSize = 11.sp)
-        FilterChip(
-            selected = false,
-            onClick = { vm.previewParams(p.copy(remoteRotationDeg = (p.remoteRotationDeg + 90) % 360)); vm.commitParams() },
-            label = { Text("Rotate 90°", fontSize = 11.sp) },
-        )
     }
     LabeledSlider("Angle between phones", p.yawSeparationDeg, 0f..120f, "°",
         { vm.previewParams(p.copy(yawSeparationDeg = it)) }, vm::commitParams)
