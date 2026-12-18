@@ -11,7 +11,9 @@ import com.example.salibandystreamingapp.domain.panorama.FollowTuning
 import com.example.salibandystreamingapp.domain.panorama.MotionActivityAnalyzer
 import com.example.salibandystreamingapp.domain.panorama.PanoramaGeometry
 import com.example.salibandystreamingapp.domain.panorama.PanoramaParams
+import com.example.salibandystreamingapp.domain.panorama.GrayImage
 import com.example.salibandystreamingapp.domain.panorama.RemoteCameraState
+import com.example.salibandystreamingapp.domain.panorama.SeamCalibrator
 import com.example.salibandystreamingapp.domain.panorama.VideoLinkProtocol
 import com.example.salibandystreamingapp.domain.panorama.VirtualCameraController
 import com.example.salibandystreamingapp.domain.panorama.VirtualCameraRect
@@ -58,6 +60,10 @@ data class PanoramaUiState(
     val detectorAvailable: Boolean = false,
     val miniMap: Bitmap? = null,
     val detections: List<Detection> = emptyList(),
+    /** Seam auto-alignment running. */
+    val aligning: Boolean = false,
+    /** Result of the last auto-alignment, for the panel. */
+    val alignMessage: String? = null,
 )
 
 /**
@@ -243,6 +249,47 @@ class PanoramaSession @Inject constructor(
             synchronized(controller) { controller.allowedRange = PanoramaGeometry.mainCoverage(params) }
         }
         if (persist) scope.launch { settings.saveParams(params) }
+    }
+
+    /**
+     * Seam auto-alignment: snapshot both cameras, search the calibration that makes
+     * their shared strip around the centre line match best (angle between phones,
+     * other phone's tilt/roll, which half this phone films), plus the brightness
+     * difference, then apply and save it. See [SeamCalibrator].
+     */
+    fun autoAlign() {
+        val st = _state.value
+        if (st.aligning) return
+        if (!st.active || st.remoteState != RemoteCameraState.CONNECTED) {
+            _state.update { it.copy(alignMessage = "Start the stream and connect the camera phone first.") }
+            return
+        }
+        _state.update { it.copy(aligning = true, alignMessage = "Aligning…") }
+        scope.launch {
+            val message = try {
+                val frames = compositor.captureCameraFrames(640, 360)
+                if (frames == null) {
+                    "No picture from the camera phone yet — try again in a moment."
+                } else {
+                    val start = _state.value.params
+                    val result = SeamCalibrator.calibrate(
+                        GrayImage.fromRgba(frames.first), GrayImage.fromRgba(frames.second), start,
+                    )
+                    if (result.success) {
+                        // Keep the operator's rotation; everything else comes from the fit.
+                        updateParams(result.params.copy(remoteRotationDeg = start.remoteRotationDeg), persist = true)
+                        "Seam aligned (match ${"%.0f".format(result.score * 100)} %)."
+                    } else {
+                        "Couldn't find matching detail where the pictures overlap. Make sure both phones " +
+                            "see the centre line area, the other picture is upright, and try again."
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Auto-align failed", e)
+                "Auto-align failed: ${e.message}"
+            }
+            _state.update { it.copy(aligning = false, alignMessage = message) }
+        }
     }
 
     // ── AI ────────────────────────────────────────────────────────────────

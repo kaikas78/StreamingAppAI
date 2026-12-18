@@ -34,6 +34,13 @@ interface PanoramaCompositorPort {
     val analysisFrames: SharedFlow<AnalysisFrame>
 
     fun disablePanorama()
+
+    /**
+     * One upright snapshot from each camera (main, remote), [width]×[height] RGBA, rows
+     * top-down, before stitching — used by seam auto-alignment. Null when panorama
+     * isn't running or no remote frame has arrived yet.
+     */
+    suspend fun captureCameraFrames(width: Int, height: Int): Pair<AnalysisFrame, AnalysisFrame>?
 }
 
 /** Main phone side of the two-phone link: accepts the camera phone and decodes its video into a surface. */

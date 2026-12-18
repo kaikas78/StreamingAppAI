@@ -134,6 +134,16 @@ fun PanoramaPanel(
             }
 
             if (st.active) {
+                Button(
+                    onClick = viewModel::autoAlign,
+                    enabled = !st.aligning && st.remoteState == RemoteCameraState.CONNECTED,
+                ) {
+                    Text(if (st.aligning) "Aligning…" else "Auto-align seam", fontSize = 12.sp)
+                }
+                st.alignMessage?.let { Text(it, color = text.copy(alpha = 0.85f), fontSize = 11.sp) }
+            }
+
+            if (st.active) {
                 val addr = st.localAddresses.joinToString(", ").ifBlank { "no network" }
                 Text("Camera phone connects to: $addr  (port ${st.port})", color = text, fontSize = 11.sp)
                 Text(

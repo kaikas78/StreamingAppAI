@@ -31,6 +31,7 @@ class PanoramaSettingsStore @Inject constructor(
         val REMOTE_PITCH   = floatPreferencesKey("pano_remote_pitch_deg")
         val REMOTE_ROLL    = floatPreferencesKey("pano_remote_roll_deg")
         val REMOTE_ROTATION = intPreferencesKey("pano_remote_rotation_deg")
+        val REMOTE_GAIN    = floatPreferencesKey("pano_remote_gain")
         val LAST_HOST      = stringPreferencesKey("pano_last_main_phone_host")
         val FOLLOW_SPEED   = floatPreferencesKey("pano_follow_speed")
         val FOLLOW_MIN_W   = floatPreferencesKey("pano_follow_min_width")
@@ -54,6 +55,7 @@ class PanoramaSettingsStore @Inject constructor(
             remotePitchDeg = p[Keys.REMOTE_PITCH] ?: d.remotePitchDeg,
             remoteRollDeg = p[Keys.REMOTE_ROLL] ?: d.remoteRollDeg,
             remoteRotationDeg = p[Keys.REMOTE_ROTATION] ?: d.remoteRotationDeg,
+            remoteGain = p[Keys.REMOTE_GAIN] ?: d.remoteGain,
         )
     }
 
@@ -65,6 +67,7 @@ class PanoramaSettingsStore @Inject constructor(
             it[Keys.REMOTE_PITCH] = params.remotePitchDeg
             it[Keys.REMOTE_ROLL] = params.remoteRollDeg
             it[Keys.REMOTE_ROTATION] = params.remoteRotationDeg
+            it[Keys.REMOTE_GAIN] = params.remoteGain
         }
     }
 

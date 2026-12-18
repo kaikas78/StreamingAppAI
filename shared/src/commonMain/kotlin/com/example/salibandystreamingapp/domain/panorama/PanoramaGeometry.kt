@@ -110,6 +110,19 @@ object PanoramaGeometry {
      * Horizontal panorama range (pu) the main camera covers on the horizon line.
      * Used to keep the virtual camera on the main half when the remote feed is lost.
      */
+    /** World direction for camera-local point ([x], [y]) in −1..1 (x right, y up) of a camera with [camToWorld]. */
+    fun cameraDirection(camToWorld: FloatArray, x: Float, y: Float, p: PanoramaParams): FloatArray =
+        apply(camToWorld, floatArrayOf(x * tanHalfHfov(p), y * tanHalfVfov(p), 1f))
+
+    /** Inverse of [direction]: panorama (pu, pv) for a world direction. */
+    fun directionToPanorama(d: FloatArray, p: PanoramaParams): FloatArray {
+        val theta = kotlin.math.atan2(d[0], d[2])
+        val horiz = kotlin.math.sqrt(d[0] * d[0] + d[2] * d[2])
+        val pu = theta / panoramaHfovRad(p) + 0.5f
+        val pv = 0.5f - (d[1] / horiz) / (2f * tanHalfVfov(p))
+        return floatArrayOf(pu, pv)
+    }
+
     fun mainCoverage(p: PanoramaParams): ClosedFloatingPointRange<Float> {
         val total = p.hfovDeg + p.yawSeparationDeg
         val centre = mainYawDeg(p) / total + 0.5f

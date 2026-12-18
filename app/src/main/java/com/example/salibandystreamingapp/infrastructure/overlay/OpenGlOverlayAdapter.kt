@@ -38,6 +38,8 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
@@ -167,6 +169,10 @@ class OpenGlOverlayAdapter @Inject constructor(
     private var pnRotMainLoc = -1; private var pnRotRemoteLoc = -1
     private var pnCamMainLoc = -1; private var pnCamRemoteLoc = -1
     private var pnRectLoc = -1; private var pnPanoLoc = -1; private var pnHasRemoteLoc = -1
+    private var pnRemoteGainLoc = -1
+    // Single-camera "upright snapshot" program for seam auto-alignment.
+    private var camProgram = 0
+    private var camPosLoc = -1; private var camTexLoc = -1; private var camTexMatLoc = -1; private var camRotLoc = -1
     // Analysis readback (full panorama, small) for the AI + mini-map.
     private var analysisFbo           = 0
     private var analysisTexId         = 0
@@ -405,6 +411,16 @@ class OpenGlOverlayAdapter @Inject constructor(
     override fun disablePanorama() {
         glHandler.post { doDisablePanorama() }
     }
+
+    override suspend fun captureCameraFrames(width: Int, height: Int): Pair<AnalysisFrame, AnalysisFrame>? =
+        suspendCancellableCoroutine { cont ->
+            glHandler.post {
+                val r = try { doCaptureCameraFrames(width, height) } catch (e: Exception) {
+                    Log.e("OpenGlOverlay", "captureCameraFrames failed", e); null
+                }
+                if (cont.isActive) cont.resume(r)
+            }
+        }
 
     override fun release() {
         // Post cleanup to the GL thread so all GL/EGL calls happen on the
@@ -817,6 +833,13 @@ class OpenGlOverlayAdapter @Inject constructor(
         pnRectLoc         = GLES20.glGetUniformLocation(panoProgram, "uRect")
         pnPanoLoc         = GLES20.glGetUniformLocation(panoProgram, "uPano")
         pnHasRemoteLoc    = GLES20.glGetUniformLocation(panoProgram, "uHasRemote")
+        pnRemoteGainLoc   = GLES20.glGetUniformLocation(panoProgram, "uRemoteGain")
+
+        camProgram = buildProgram(PANO_VERT, CAM_FRAG)
+        camPosLoc    = GLES20.glGetAttribLocation (camProgram, "aPosition")
+        camTexLoc    = GLES20.glGetUniformLocation(camProgram, "uTex")
+        camTexMatLoc = GLES20.glGetUniformLocation(camProgram, "uTexMat")
+        camRotLoc    = GLES20.glGetUniformLocation(camProgram, "uRot")
     }
 
     private fun doDisablePanorama() {
@@ -835,7 +858,12 @@ class OpenGlOverlayAdapter @Inject constructor(
         }
         pnPosLoc = -1; pnTexMainLoc = -1; pnTexRemoteLoc = -1; pnTexMatMainLoc = -1; pnTexMatRemoteLoc = -1
         pnRotMainLoc = -1; pnRotRemoteLoc = -1; pnCamMainLoc = -1; pnCamRemoteLoc = -1
-        pnRectLoc = -1; pnPanoLoc = -1; pnHasRemoteLoc = -1
+        pnRectLoc = -1; pnPanoLoc = -1; pnHasRemoteLoc = -1; pnRemoteGainLoc = -1
+        if (camProgram != 0) {
+            GLES20.glDeleteProgram(camProgram)
+            camProgram = 0
+        }
+        camPosLoc = -1; camTexLoc = -1; camTexMatLoc = -1; camRotLoc = -1
         deleteAnalysisTarget()
         remoteHasFrame = false
         remoteActive = false
@@ -934,6 +962,7 @@ class OpenGlOverlayAdapter @Inject constructor(
             PanoramaGeometry.tanHalfHfov(p),
             p.featherFraction.coerceAtLeast(0.001f))
         GLES20.glUniform1f(pnHasRemoteLoc, if (remoteActive && remoteHasFrame) 1f else 0f)
+        GLES20.glUniform1f(pnRemoteGainLoc, p.remoteGain)
 
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, fullscreenVbo)
         GLES20.glEnableVertexAttribArray(pnPosLoc)
@@ -944,6 +973,64 @@ class OpenGlOverlayAdapter @Inject constructor(
 
         // Overlay pass binds its 2-D textures on unit 0 without selecting it.
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+    }
+
+    /** Renders each camera upright (no stitching) into a temporary FBO and reads both back. */
+    private fun doCaptureCameraFrames(w: Int, h: Int): Pair<AnalysisFrame, AnalysisFrame>? {
+        if (!panoramaEnabled || camProgram == 0 || !(remoteActive && remoteHasFrame)) return null
+        val tex = IntArray(1); val fbo = IntArray(1)
+        GLES20.glGenTextures(1, tex, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex[0])
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glGenFramebuffers(1, fbo, 0)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo[0])
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, tex[0], 0)
+        try {
+            if (GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) != GLES20.GL_FRAMEBUFFER_COMPLETE) return null
+            GLES20.glViewport(0, 0, w, h)
+            val buf = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
+            val now = android.os.SystemClock.uptimeMillis()
+            drawCameraUpright(cameraOesTexId, oesTexMatrix, videoRotationDeg)
+            val main = AnalysisFrame(w, h, readFlipped(buf, w, h), now)
+            drawCameraUpright(remoteOesTexId, remoteTexMatrix, panoParams.remoteRotationDeg)
+            val remote = AnalysisFrame(w, h, readFlipped(buf, w, h), now)
+            return main to remote
+        } finally {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            GLES20.glDeleteFramebuffers(1, fbo, 0)
+            GLES20.glDeleteTextures(1, tex, 0)
+            GLES20.glViewport(0, 0, frameWidth, frameHeight)
+        }
+    }
+
+    private fun drawCameraUpright(texId: Int, texMatrix: FloatArray, rotationDeg: Int) {
+        GLES20.glUseProgram(camProgram)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
+        GLES20.glUniform1i(camTexLoc, 0)
+        GLES20.glUniformMatrix4fv(camTexMatLoc, 1, false, texMatrix, 0)
+        GLES20.glUniformMatrix2fv(camRotLoc, 1, false, rotation2(rotationDeg), 0)
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, fullscreenVbo)
+        GLES20.glEnableVertexAttribArray(camPosLoc)
+        GLES20.glVertexAttribPointer(camPosLoc, 2, GLES20.GL_FLOAT, false, 4 * Float.SIZE_BYTES, 0)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GLES20.glDisableVertexAttribArray(camPosLoc)
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
+    }
+
+    /** glReadPixels of the current target, rows flipped so row 0 is the top. */
+    private fun readFlipped(buf: ByteBuffer, w: Int, h: Int): ByteArray {
+        buf.clear()
+        GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+        val row = w * 4
+        val out = ByteArray(row * h)
+        for (y in 0 until h) {
+            buf.position((h - 1 - y) * row)
+            buf.get(out, y * row, row)
+        }
+        return out
     }
 
     /**
@@ -1112,6 +1199,7 @@ class OpenGlOverlayAdapter @Inject constructor(
             uniform vec4 uRect;
             uniform vec4 uPano;
             uniform float uHasRemote;
+            uniform float uRemoteGain;
 
             vec2 camUv(mat3 worldToCam, vec3 d, out float w) {
                 vec3 c = worldToCam * d;
@@ -1142,9 +1230,25 @@ class OpenGlOverlayAdapter @Inject constructor(
                 }
                 if (wR > 0.0) {
                     vec2 t = (uRotRemote * (tR * 2.0 - 1.0) + 1.0) * 0.5;
-                    col += texture2D(uTexRemote, (uTexMatRemote * vec4(t, 0.0, 1.0)).xy).rgb * wR;
+                    col += texture2D(uTexRemote, (uTexMatRemote * vec4(t, 0.0, 1.0)).xy).rgb * uRemoteGain * wR;
                 }
                 gl_FragColor = sum > 0.0 ? vec4(col / sum, 1.0) : vec4(0.0, 0.0, 0.0, 1.0);
+            }
+        """
+
+        // One camera, upright, full frame (seam auto-alignment snapshots). Same texture
+        // convention as camUv(): tc origin bottom-left, so vOut.y (top-down) is flipped.
+        private const val CAM_FRAG = """
+            #extension GL_OES_EGL_image_external : require
+            precision mediump float;
+            varying vec2 vOut;
+            uniform samplerExternalOES uTex;
+            uniform mat4 uTexMat;
+            uniform mat2 uRot;
+            void main() {
+                vec2 tc = vec2(vOut.x, 1.0 - vOut.y);
+                vec2 t = (uRot * (tc * 2.0 - 1.0) + 1.0) * 0.5;
+                gl_FragColor = vec4(texture2D(uTex, (uTexMat * vec4(t, 0.0, 1.0)).xy).rgb, 1.0);
             }
         """
 

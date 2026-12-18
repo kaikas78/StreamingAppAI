@@ -28,6 +28,8 @@ data class PanoramaParams(
     val remoteRotationDeg: Int = 0,
     /** Width of the seam blend, as a fraction of a camera's half-width (0..1). */
     val featherFraction: Float = 0.15f,
+    /** Brightness multiplier for the remote camera so both halves match (set by auto-align). */
+    val remoteGain: Float = 1f,
 )
 
 /**
