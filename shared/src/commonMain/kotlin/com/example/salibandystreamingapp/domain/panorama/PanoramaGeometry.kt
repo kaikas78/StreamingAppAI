@@ -107,6 +107,29 @@ object PanoramaGeometry {
     }
 
     /**
+     * Blend weights (main, remote) for a panorama sample — the Kotlin twin of the shader's
+     * seam logic. In the overlap each pixel comes from the camera it's more central in,
+     * with a narrow cross-fade of width [PanoramaParams.featherFraction] around the seam.
+     */
+    fun seamWeights(s: Sample, p: PanoramaParams, remoteActive: Boolean = true): Pair<Float, Float> {
+        val m = s.main
+        val r = if (remoteActive) s.remote else null
+        if (m != null && r != null) {
+            val band = p.featherFraction.coerceAtLeast(1e-3f)
+            val t = (0.5f + (abs(r.x) - abs(m.x)) / (2f * band)).coerceIn(0f, 1f)
+            return t to (1f - t)
+        }
+        return (if (m != null) 1f else 0f) to (if (r != null) 1f else 0f)
+    }
+
+    /**
+     * Vertical share of the panorama that is covered across its whole width. A
+     * rectilinear camera's top/bottom edge dips towards the horizon at its sides (by
+     * cos of the angle off-axis), so crops reaching beyond this showed black corners.
+     */
+    fun safeVerticalFraction(p: PanoramaParams): Float = cos(rad(p.hfovDeg) / 2f) * 0.97f
+
+    /**
      * Horizontal panorama range (pu) the main camera covers on the horizon line.
      * Used to keep the virtual camera on the main half when the remote feed is lost.
      */
@@ -143,14 +166,17 @@ object PanoramaGeometry {
         outputAspect: Float = 16f / 9f,
     ): VirtualCameraRect {
         val panoAspect = panoramaAspect(p)
+        val safe = safeVerticalFraction(p)
+        val vMin = 0.5f - safe / 2f
+        val vMax = 0.5f + safe / 2f
         var wf = widthFraction.coerceIn(0.05f, 1f)
         var hf = wf * panoAspect / outputAspect
-        if (hf > 1f) {
-            hf = 1f
-            wf = outputAspect / panoAspect
+        if (hf > safe) {
+            hf = safe
+            wf = safe * outputAspect / panoAspect
         }
         val cx = centerX.coerceIn(wf / 2f, 1f - wf / 2f)
-        val cy = centerY.coerceIn(hf / 2f, 1f - hf / 2f)
+        val cy = centerY.coerceIn(vMin + hf / 2f, vMax - hf / 2f)
         return VirtualCameraRect(cx, cy, wf, hf)
     }
 

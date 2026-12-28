@@ -59,6 +59,20 @@ class SeamCalibratorTest {
     }
 
     @Test
+    fun `finds a strongly rolled and tilted other phone`() {
+        // Like the 2026-12-19 game: the other phone was rolled ~10°.
+        val t = PanoramaParams(hfovDeg = 72f, yawSeparationDeg = 44f, mainIsLeft = true,
+            remotePitchDeg = 4f, remoteRollDeg = -9f)
+        val m = render(t, PanoramaGeometry.mainWorldToCamera(t))
+        val rv = render(t, PanoramaGeometry.remoteWorldToCamera(t))
+        val r = SeamCalibrator.calibrate(m, rv, PanoramaParams(hfovDeg = 72f, yawSeparationDeg = 50f))
+        assertTrue(r.success, "score ${r.score}")
+        assertEquals(44f, r.params.yawSeparationDeg, 0.4f)
+        assertEquals(4f, r.params.remotePitchDeg, 0.4f)
+        assertEquals(-9f, r.params.remoteRollDeg, 0.6f)
+    }
+
+    @Test
     fun `detects which half this phone films`() {
         val start = PanoramaParams(hfovDeg = 72f, yawSeparationDeg = 45f, mainIsLeft = false)
         val r = SeamCalibrator.calibrate(mainView, remoteView, start)

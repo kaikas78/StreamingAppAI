@@ -1179,7 +1179,7 @@ class OpenGlOverlayAdapter @Inject constructor(
         //  → cylindrical world direction → each camera's frame (uCam*) → rectilinear
         //  projection → texture coords (rotation uRot*, then SurfaceTexture matrix uTexMat*),
         //  feather-blended where both cameras see the point.
-        // uPano = (panoramaHfovRad, tanHalfVfov, tanHalfHfov, feather)
+        // uPano = (panoramaHfovRad, tanHalfVfov, tanHalfHfov, seam band width)
         private const val PANO_FRAG = """
             #extension GL_OES_EGL_image_external : require
             #ifdef GL_FRAGMENT_PRECISION_HIGH
@@ -1201,13 +1201,15 @@ class OpenGlOverlayAdapter @Inject constructor(
             uniform float uHasRemote;
             uniform float uRemoteGain;
 
-            vec2 camUv(mat3 worldToCam, vec3 d, out float w) {
+            // Returns (u, v) and sets ok = 1 when the camera sees direction d; ax = |x| (0 = centre, 1 = edge).
+            vec2 camUv(mat3 worldToCam, vec3 d, out float ok, out float ax) {
                 vec3 c = worldToCam * d;
-                if (c.z <= 0.0001) { w = 0.0; return vec2(0.0); }
+                ok = 0.0; ax = 1.0;
+                if (c.z <= 0.0001) return vec2(0.0);
                 float x = (c.x / c.z) / uPano.z;
                 float y = (c.y / c.z) / uPano.y;
-                if (abs(x) > 1.0 || abs(y) > 1.0) { w = 0.0; return vec2(0.0); }
-                w = clamp((1.0 - abs(x)) / uPano.w, 0.0, 1.0);
+                if (abs(x) > 1.0 || abs(y) > 1.0) return vec2(0.0);
+                ok = 1.0; ax = abs(x);
                 return vec2((x + 1.0) * 0.5, (y + 1.0) * 0.5);
             }
 
@@ -1218,9 +1220,19 @@ class OpenGlOverlayAdapter @Inject constructor(
                 float yy = (0.5 - p.y) * 2.0 * uPano.y;
                 vec3 d = vec3(sin(theta), yy, cos(theta));
 
-                float wM; vec2 tM = camUv(uCamMain, d, wM);
-                float wR; vec2 tR = camUv(uCamRemote, d, wR);
-                wR *= uHasRemote;
+                float okM; float axM; vec2 tM = camUv(uCamMain, d, okM, axM);
+                float okR; float axR; vec2 tR = camUv(uCamRemote, d, okR, axR);
+                okR *= uHasRemote;
+
+                // Narrow seam (PanoramaGeometry.seamWeights): in the overlap each pixel comes
+                // from the camera it's more central in; only a band of width uPano.w around
+                // the middle is cross-faded. A wide 50/50 mix showed double images.
+                float wM = okM;
+                float wR = okR;
+                if (okM > 0.0 && okR > 0.0) {
+                    wM = clamp(0.5 + (axR - axM) / (2.0 * uPano.w), 0.0, 1.0);
+                    wR = 1.0 - wM;
+                }
 
                 vec3 col = vec3(0.0);
                 float sum = wM + wR;

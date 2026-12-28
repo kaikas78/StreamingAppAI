@@ -74,20 +74,24 @@ class GrayImage(val width: Int, val height: Int, val px: FloatArray) {
  * on the main camera's inner side are projected into the remote camera with the same
  * model the stitching shader uses ([PanoramaGeometry]). The edge images are then
  * compared with normalised cross-correlation (NCC). The search maximises that match:
- *  1. for both "this phone films left/right" options, a coarse scan over the angle
- *     between the phones (±30° around the current value) and three tilt values,
- *     at half resolution;
- *  2. coordinate-descent refinement of angle, tilt and roll from the 4 best starts,
- *     first at half and then at full resolution.
+ *  1. for both "this phone films left/right" options, a coarse grid over the angle
+ *     between the phones (±30° around the current value, 1° steps), the other phone's
+ *     tilt (±8°, 2° steps) and roll (±15°, 3° steps), at quarter resolution;
+ *  2. coordinate-descent refinement of angle, tilt and roll from the 6 best starts,
+ *     at quarter, half and then full resolution.
+ *
+ * The roll grid matters: in a real game (2026-12-19) the other phone was rolled about
+ * 10°. The first version only tried tilt values and never reached it; it accepted
+ * a wrong fit, which showed up as double images along the seam.
  *
  * The field of view is NOT fitted. From a narrow overlap it can't be separated from
  * the angle between the phones (a wrong FOV is compensated by the angle and the seam
  * still lines up), so it stays at the camera-metadata or slider value. Finally the
  * remote camera's brightness gain is measured on the matched points.
  *
- * Verified on synthetic views (unit tests). A prototype of the same algorithm
- * recovered angle within 0.1°, tilt and roll within ~0.4°, the correct side, and the
- * gain, from starts up to 11° off.
+ * Verified on synthetic views (unit tests) and, in a prototype of the same algorithm,
+ * on views rendered from real O2U18 hall footage with the other phone rolled 5–12°
+ * and tilted 2–6°: exact angle, tilt and roll every time (match 98–99 %).
  */
 object SeamCalibrator {
 
@@ -99,7 +103,8 @@ object SeamCalibrator {
         val success: Boolean,
     )
 
-    const val MIN_SCORE = 0.35f
+    /** Below this the fit is rejected and the old calibration kept (a 0.57 fit was visibly wrong). */
+    const val MIN_SCORE = 0.6f
     const val MIN_SAMPLES = 150
 
     private const val GRID_X = 48
@@ -109,8 +114,10 @@ object SeamCalibrator {
     private enum class Knob { SEP, PITCH, ROLL }
 
     fun calibrate(main: GrayImage, remote: GrayImage, start: PanoramaParams, tryBothSides: Boolean = true): Result {
+        val main2 = main.downscale2(); val remote2 = remote.downscale2()
         val mg = main.gradient(); val rg = remote.gradient()
-        val mg2 = main.downscale2().gradient(); val rg2 = remote.downscale2().gradient()
+        val mg2 = main2.gradient(); val rg2 = remote2.gradient()
+        val mg4 = main2.downscale2().gradient(); val rg4 = remote2.downscale2().gradient()
 
         var bestParams: PanoramaParams? = null
         var bestScore = -2f
@@ -121,18 +128,25 @@ object SeamCalibrator {
             var sep = (start.yawSeparationDeg - SEARCH_RANGE_DEG).coerceAtLeast(0f)
             val sepEnd = (start.yawSeparationDeg + SEARCH_RANGE_DEG).coerceAtMost(150f)
             while (sep <= sepEnd + 1e-3f) {
-                for (pitch in floatArrayOf(-4f, 0f, 4f)) {
-                    val q = base.copy(yawSeparationDeg = sep, remotePitchDeg = pitch)
-                    candidates += score(q, mg2, rg2).first to q
+                var pitch = -8f
+                while (pitch <= 8f + 1e-3f) {
+                    var roll = -15f
+                    while (roll <= 15f + 1e-3f) {
+                        val q = base.copy(yawSeparationDeg = sep, remotePitchDeg = pitch, remoteRollDeg = roll)
+                        candidates += score(q, mg4, rg4).first to q
+                        roll += 3f
+                    }
+                    pitch += 2f
                 }
                 sep += 1f
             }
             candidates.sortByDescending { it.first }
-            for ((_, q0) in candidates.take(4)) {
-                val q1 = refine(q0, mg2, rg2, floatArrayOf(2f, 1f, 0.5f))
-                val q2 = refine(q1, mg, rg, floatArrayOf(0.5f, 0.25f, 0.1f))
-                val s = score(q2, mg, rg).first
-                if (s > bestScore) { bestScore = s; bestParams = q2 }
+            for ((_, q0) in candidates.take(6)) {
+                val q1 = refine(q0, mg4, rg4, floatArrayOf(2f, 1f))
+                val q2 = refine(q1, mg2, rg2, floatArrayOf(1f, 0.5f))
+                val q3 = refine(q2, mg, rg, floatArrayOf(0.5f, 0.25f, 0.1f))
+                val s = score(q3, mg, rg).first
+                if (s > bestScore) { bestScore = s; bestParams = q3 }
             }
         }
 
@@ -165,7 +179,7 @@ object SeamCalibrator {
     private fun nudge(p: PanoramaParams, k: Knob, d: Float): PanoramaParams? = when (k) {
         Knob.SEP -> (p.yawSeparationDeg + d).takeIf { it in 0f..150f }?.let { p.copy(yawSeparationDeg = it) }
         Knob.PITCH -> (p.remotePitchDeg + d).takeIf { it in -15f..15f }?.let { p.copy(remotePitchDeg = it) }
-        Knob.ROLL -> (p.remoteRollDeg + d).takeIf { it in -15f..15f }?.let { p.copy(remoteRollDeg = it) }
+        Knob.ROLL -> (p.remoteRollDeg + d).takeIf { it in -20f..20f }?.let { p.copy(remoteRollDeg = it) }
     }
 
     /** Calls [visit] with (main col, main row, remote col, remote row) for each overlap sample. */

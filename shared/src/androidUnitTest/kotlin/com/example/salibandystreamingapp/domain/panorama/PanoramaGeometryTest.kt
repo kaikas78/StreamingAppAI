@@ -95,7 +95,41 @@ class PanoramaGeometryTest {
     @Test
     fun `fitRect shrinks a crop that would be taller than the panorama`() {
         val r = PanoramaGeometry.fitRect(0.5f, 0.5f, 1f, params)
-        assertEquals(1f, r.heightFraction, 1e-5f)
+        assertEquals(PanoramaGeometry.safeVerticalFraction(params), r.heightFraction, 1e-5f)
         assertTrue(r.widthFraction < 1f)
+    }
+
+    @Test
+    fun `crop never reaches the uncovered top and bottom corners`() {
+        val r = PanoramaGeometry.fitRect(0.5f, 0.99f, 1f, params)
+        // Every point of the crop's bottom edge must be covered by some camera.
+        for (i in 0..20) {
+            val pu = r.left + r.widthFraction * i / 20f
+            val s = PanoramaGeometry.sample(pu.coerceIn(0.001f, 0.999f), r.bottom - 1e-4f, params)
+            assertTrue(s.main != null || s.remote != null, "uncovered at pu=$pu")
+        }
+    }
+
+    @Test
+    fun `seam is an even blend exactly in the middle of the overlap`() {
+        val (wm, wr) = PanoramaGeometry.seamWeights(PanoramaGeometry.sample(0.5f, 0.5f, params), params)
+        assertEquals(0.5f, wm, 1e-3f)
+        assertEquals(0.5f, wr, 1e-3f)
+    }
+
+    @Test
+    fun `away from the seam only one camera is used`() {
+        // Still inside the overlap, but clearly on the main (left) camera's side.
+        val s = PanoramaGeometry.sample(0.44f, 0.5f, params)
+        assertNotNull(s.main); assertNotNull(s.remote)
+        val (wm, wr) = PanoramaGeometry.seamWeights(s, params)
+        assertEquals(1f, wm, 1e-6f)
+        assertEquals(0f, wr, 1e-6f)
+    }
+
+    @Test
+    fun `lost remote feed gives main camera only`() {
+        val (wm, wr) = PanoramaGeometry.seamWeights(PanoramaGeometry.sample(0.5f, 0.5f, params), params, remoteActive = false)
+        assertEquals(1f, wm); assertEquals(0f, wr)
     }
 }

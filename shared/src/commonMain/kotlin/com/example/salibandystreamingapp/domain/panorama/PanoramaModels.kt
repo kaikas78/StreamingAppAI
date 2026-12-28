@@ -26,8 +26,13 @@ data class PanoramaParams(
     val mainRotationDeg: Int = 0,
     /** Rotation (0/90/180/270, CW) needed to make the remote camera frame upright (sent by the camera phone). */
     val remoteRotationDeg: Int = 0,
-    /** Width of the seam blend, as a fraction of a camera's half-width (0..1). */
-    val featherFraction: Float = 0.15f,
+    /**
+     * Width of the seam blend. Where both cameras see a point, each pixel comes from the
+     * camera it's more central in, and only a narrow band around the middle of the
+     * overlap is blended (|x_remote| − |x_main| within ±featherFraction, camera x in −1..1).
+     * Narrow = no double images even if the calibration is slightly off.
+     */
+    val featherFraction: Float = 0.06f,
     /** Brightness multiplier for the remote camera so both halves match (set by auto-align). */
     val remoteGain: Float = 1f,
 )
