@@ -41,6 +41,13 @@ interface PanoramaCompositorPort {
      * isn't running or no remote frame has arrived yet.
      */
     suspend fun captureCameraFrames(width: Int, height: Int): Pair<AnalysisFrame, AnalysisFrame>?
+
+    /**
+     * The current virtual-camera view (what the stream shows, without overlays) at
+     * [width]×[height], straight from the cameras — sharper than the H.264 stream.
+     * Used to collect training images for a ball detector. Null when panorama isn't running.
+     */
+    suspend fun captureVirtualFrame(width: Int, height: Int): AnalysisFrame?
 }
 
 /** Main phone side of the two-phone link: accepts the camera phone and decodes its video into a surface. */

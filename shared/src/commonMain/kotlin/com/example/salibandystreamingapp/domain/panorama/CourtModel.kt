@@ -35,6 +35,10 @@ class CourtModel(
 
     fun extents(): CourtExtents? = if (isReady) cachedExtents else null
 
+    /** Latest reference floor colour as 0xRRGGBB, or null before the first update. */
+    var floorColour: Int? = null
+        private set
+
     /** Is a point at ([x], [y]) (panorama 0..1, top-left origin) on the floor area, with one cell of slack? */
     fun isOnCourt(x: Float, y: Float): Boolean {
         if (!isReady) return y in 0.15f..0.99f
@@ -56,6 +60,7 @@ class CourtModel(
         if (w < cols || h < rows) return
         val px = frame.rgba
         val (rr, gg, bb) = referenceColour(frame)
+        floorColour = (rr shl 16) or (gg shl 8) or bb
 
         val alpha = if (updates < WARMUP_UPDATES) 0.3f else 0.05f
         for (gr in 0 until rows) for (gc in 0 until cols) {

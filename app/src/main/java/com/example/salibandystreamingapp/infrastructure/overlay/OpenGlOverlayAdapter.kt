@@ -412,6 +412,16 @@ class OpenGlOverlayAdapter @Inject constructor(
         glHandler.post { doDisablePanorama() }
     }
 
+    override suspend fun captureVirtualFrame(width: Int, height: Int): AnalysisFrame? =
+        suspendCancellableCoroutine { cont ->
+            glHandler.post {
+                val r = try { doCaptureVirtualFrame(width, height) } catch (e: Exception) {
+                    Log.e("OpenGlOverlay", "captureVirtualFrame failed", e); null
+                }
+                if (cont.isActive) cont.resume(r)
+            }
+        }
+
     override suspend fun captureCameraFrames(width: Int, height: Int): Pair<AnalysisFrame, AnalysisFrame>? =
         suspendCancellableCoroutine { cont ->
             glHandler.post {
@@ -973,6 +983,32 @@ class OpenGlOverlayAdapter @Inject constructor(
 
         // Overlay pass binds its 2-D textures on unit 0 without selecting it.
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+    }
+
+    /** Renders the stitched virtual-camera view into a temporary FBO and reads it back. */
+    private fun doCaptureVirtualFrame(w: Int, h: Int): AnalysisFrame? {
+        if (!panoramaEnabled || panoProgram == 0) return null
+        val tex = IntArray(1); val fbo = IntArray(1)
+        GLES20.glGenTextures(1, tex, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex[0])
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glGenFramebuffers(1, fbo, 0)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo[0])
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, tex[0], 0)
+        try {
+            if (GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) != GLES20.GL_FRAMEBUFFER_COMPLETE) return null
+            GLES20.glViewport(0, 0, w, h)
+            drawPanorama(vcRect)
+            val buf = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
+            return AnalysisFrame(w, h, readFlipped(buf, w, h), android.os.SystemClock.uptimeMillis())
+        } finally {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            GLES20.glDeleteFramebuffers(1, fbo, 0)
+            GLES20.glDeleteTextures(1, tex, 0)
+            GLES20.glViewport(0, 0, frameWidth, frameHeight)
+        }
     }
 
     /** Renders each camera upright (no stitching) into a temporary FBO and reads both back. */

@@ -174,8 +174,9 @@ fun PanoramaPanel(
                     else "Looking for the court floor… (goal-in-view starts once found)",
                     color = text.copy(alpha = 0.7f), fontSize = 11.sp,
                 )
+                TeamStatus(st)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Save AI data for tuning (≈1 MB/min)", color = text, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    Text("Save AI data + sharp frames for ball training (≈5 MB/min)", color = text, fontSize = 12.sp, modifier = Modifier.weight(1f))
                     Switch(checked = st.recordingAi, onCheckedChange = viewModel::setRecordingAi)
                 }
                 st.recordingPath?.let { Text("Saving to: $it", color = text.copy(alpha = 0.7f), fontSize = 10.sp) }
@@ -189,6 +190,38 @@ fun PanoramaPanel(
             }
 
             if (st.enabledSetting) Calibration(st.params, viewModel)
+        }
+    }
+}
+
+/** Team colours, direction of play and estimated possession, e.g. "■ → ■ ←  · ball: ■ (estimate)". */
+@Composable
+private fun TeamStatus(st: PanoramaUiState) {
+    val text = Color.White
+    val colours = st.teamColours
+    if (colours == null) {
+        Text("Teams: telling jersey colours apart…", color = text.copy(alpha = 0.7f), fontSize = 11.sp)
+        return
+    }
+    val c0 = Color(0xFF000000.toInt() or colours.first)
+    val c1 = Color(0xFF000000.toInt() or colours.second)
+    val play = st.play
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Teams:", color = text, fontSize = 11.sp)
+        Box(Modifier.size(12.dp).background(c0, RoundedCornerShape(2.dp)))
+        Text(play?.attackDir?.get(0)?.let { if (it > 0) "→" else "←" } ?: "?", color = text, fontSize = 12.sp)
+        Box(Modifier.size(12.dp).background(c1, RoundedCornerShape(2.dp)))
+        Text(play?.attackDir?.get(1)?.let { if (it > 0) "→" else "←" } ?: "?", color = text, fontSize = 12.sp)
+        Text(
+            when {
+                play == null -> "· direction from the next face-off"
+                play.possession in 0..1 -> "· ball (estimate):"
+                else -> "· ball: unsure"
+            },
+            color = text.copy(alpha = 0.7f), fontSize = 11.sp,
+        )
+        if (play != null && play.possession in 0..1) {
+            Box(Modifier.size(12.dp).background(if (play.possession == 0) c0 else c1, RoundedCornerShape(2.dp)))
         }
     }
 }

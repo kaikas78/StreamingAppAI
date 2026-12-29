@@ -34,6 +34,15 @@ data class CourtExtents(val left: Float, val right: Float)
  * towards a goal from that half, the frame is kept so that this goal (and its
  * keeper) stays inside the picture. This needs [CourtExtents].
  *
+ * **With a [PlayContext]** (teams, direction of play, estimated possession) the
+ * framing follows the team believed to have the ball instead of plain motion:
+ *  - room ahead is given in that team's direction of play (for pass receivers);
+ *  - while it builds up from its own half, its rearmost player (who usually has the
+ *    ball, e.g. behind their own goal during a line change) is kept in the picture,
+ *    even if that means leaving part of the group out;
+ *  - in its attacking half, the goal it attacks (and the keeper) is kept in view,
+ *    as long as the group stays in the picture.
+ *
  * Tuned in a simulated game against the 2026-12-19 behaviour: about 8–9 direction
  * changes per minute instead of 43–73 (human operator: 7.5).
  *
@@ -121,6 +130,7 @@ class ActionFocusEstimator(config: Config = Config()) {
         motion: MotionProfile?,
         nowMs: Long,
         court: CourtExtents? = null,
+        play: PlayContext? = null,
     ): FocusTarget? {
         val c = config
         val maxW = c.maxWidth.coerceAtLeast(c.minWidth)
@@ -174,9 +184,16 @@ class ActionFocusEstimator(config: Config = Config()) {
         // The ball position is precise; players/motion targets are noisy, so smooth them.
         if (source != FocusSource.BALL) subjectX = smooth(subjectX, source, nowMs, c) else smoothX = null
 
-        updateLead(subjectX, source, width, nowMs, c)
+        val owner = play?.possession ?: -1
+        val possessionDir = if (owner in 0..1 && court != null) play!!.attackDir[owner] else 0
+        val possessionLead = if (possessionDir != 0) possessionDir * c.leadFraction * width * play!!.confidence.coerceIn(0f, 1f) else null
+        updateLead(subjectX, source, width, nowMs, c, possessionLead)
         var x = subjectX + lead
-        if (court != null) x = keepGoalInView(x, subjectX, width, court, nowMs, c)
+        x = if (possessionDir != 0 && court != null) {
+            frameForPossession(x, subjectX, width, court, possessionDir, players.filter { it.team == owner }.map { it.centerX }, c)
+        } else if (court != null) {
+            keepGoalInView(x, subjectX, width, court, nowMs, c)
+        } else x
         return FocusTarget(x.coerceIn(0f, 1f), subjectY, width, source)
     }
 
@@ -240,7 +257,7 @@ class ActionFocusEstimator(config: Config = Config()) {
 
     // ── lead room ────────────────────────────────────────────────────────────
 
-    private fun updateLead(x: Float, source: FocusSource, width: Float, nowMs: Long, c: Config) {
+    private fun updateLead(x: Float, source: FocusSource, width: Float, nowMs: Long, c: Config, overrideTarget: Float? = null) {
         val px = prevX
         var dtSec = 0f
         if (px == null || source != prevSource) {
@@ -254,7 +271,8 @@ class ActionFocusEstimator(config: Config = Config()) {
         val dir = if (abs(velocity) < c.minLeadSpeed) 0 else if (velocity > 0f) 1 else -1
         if (dir != direction) { direction = dir; directionSinceMs = nowMs }
         val cap = c.leadFraction * width
-        val target = if (isAttacking(nowMs, c)) (velocity * c.leadTimeSec).coerceIn(-cap, cap) else 0f
+        val target = overrideTarget?.coerceIn(-cap, cap)
+            ?: if (isAttacking(nowMs, c)) (velocity * c.leadTimeSec).coerceIn(-cap, cap) else 0f
         if (dtSec > 0f) lead += (1f - exp(-dtSec / c.leadSmoothingSec)) * (target - lead)
         prevX = x; prevMs = nowMs; prevSource = source
     }
@@ -278,6 +296,33 @@ class ActionFocusEstimator(config: Config = Config()) {
             towardLeft && !towardRight -> minOf(x, court.left + c.goalLineFraction * len + width / 2f - margin)
             towardRight && !towardLeft -> maxOf(x, court.right - c.goalLineFraction * len - width / 2f + margin)
             else -> x
+        }
+    }
+
+    /**
+     * Framing when we believe [dir]-attacking team (players at [teamXs]) has the ball.
+     * Build-up (play in its own half): keep its rearmost player in view, carrier first.
+     * Attack (play in its attacking half): keep the attacked goal in view, group first.
+     */
+    private fun frameForPossession(
+        x: Float, subjectX: Float, width: Float, court: CourtExtents, dir: Int, teamXs: List<Float>, c: Config,
+    ): Float {
+        val mid = (court.left + court.right) / 2f
+        val len = court.right - court.left
+        val margin = c.goalMarginFraction * width
+        val half = width / 2f - margin
+        val inOwnHalf = (subjectX - mid) * dir < 0f
+        return if (inOwnHalf) {
+            var out = x.coerceIn(subjectX - half, subjectX + half)
+            if (teamXs.isNotEmpty()) {
+                val rear = if (dir > 0) teamXs.min() else teamXs.max()
+                out = if (dir > 0) minOf(out, rear + half) else maxOf(out, rear - half)
+            }
+            out
+        } else {
+            val goal = if (dir > 0) court.right - c.goalLineFraction * len else court.left + c.goalLineFraction * len
+            val withGoal = if (dir > 0) maxOf(x, goal - half) else minOf(x, goal + half)
+            withGoal.coerceIn(subjectX - half, subjectX + half)
         }
     }
 

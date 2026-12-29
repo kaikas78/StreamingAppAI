@@ -20,7 +20,8 @@ import java.util.Locale
  *
  * Files go to the app's own storage, e.g.
  * `Android/data/com.example.streamingappai/files/pano_debug/<date_time>/`.
- * Copy them to a computer over USB. Roughly 1 MB per minute.
+ * Copy them to a computer over USB. Roughly 1 MB per minute, plus the sharp
+ * `hd/` action frames (every 2 s, ≈ 3–5 MB per minute) for training a ball detector.
  */
 class AiDebugRecorder(val dir: File) {
     private val log: BufferedWriter
@@ -68,6 +69,23 @@ class AiDebugRecorder(val dir: File) {
             index++
         } catch (e: Exception) {
             Log.w("AiDebugRecorder", "Saving debug frame failed", e)
+        }
+    }
+
+    private var hdIndex = 0
+
+    /** Saves a sharp virtual-camera frame (straight from the cameras) for ball-detector training. */
+    fun recordHd(frame: AnalysisFrame) {
+        try {
+            val hd = File(dir, "hd").apply { mkdirs() }
+            val bmp = Bitmap.createBitmap(frame.width, frame.height, Bitmap.Config.ARGB_8888)
+            bmp.copyPixelsFromBuffer(ByteBuffer.wrap(frame.rgba))
+            FileOutputStream(File(hd, String.format(Locale.US, "hd_%05d_%d.jpg", hdIndex++, frame.timestampMs))).use {
+                bmp.compress(Bitmap.CompressFormat.JPEG, 92, it)
+            }
+            bmp.recycle()
+        } catch (e: Exception) {
+            Log.w("AiDebugRecorder", "Saving HD frame failed", e)
         }
     }
 

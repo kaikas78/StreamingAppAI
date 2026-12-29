@@ -78,6 +78,8 @@ data class Detection(
     val centerY: Float,
     val width: Float,
     val height: Float,
+    /** Team from jersey colour (0 or 1), −1 = unknown / referee / goalie. Set by [TeamColourClassifier]. */
+    val team: Int = -1,
 )
 
 /** Activity profile from [MotionActivityAnalyzer]: per-column motion energy over the court band. */

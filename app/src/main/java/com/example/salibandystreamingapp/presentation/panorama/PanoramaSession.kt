@@ -7,6 +7,9 @@ import com.example.salibandystreamingapp.domain.panorama.ActionFocusEstimator
 import com.example.salibandystreamingapp.domain.panorama.CourtModel
 import com.example.salibandystreamingapp.domain.panorama.DetectionKind
 import com.example.salibandystreamingapp.domain.panorama.MotionBlobDetector
+import com.example.salibandystreamingapp.domain.panorama.PlayContext
+import com.example.salibandystreamingapp.domain.panorama.PlayDirectionTracker
+import com.example.salibandystreamingapp.domain.panorama.TeamColourClassifier
 import com.example.salibandystreamingapp.domain.panorama.AnalysisFrame
 import com.example.salibandystreamingapp.domain.panorama.Detection
 import com.example.salibandystreamingapp.domain.panorama.FocusSource
@@ -78,6 +81,10 @@ data class PanoramaUiState(
     /** Saving AI debug data (panorama snapshots + log) for offline tuning. */
     val recordingAi: Boolean = false,
     val recordingPath: String? = null,
+    /** Jersey colours (0xRRGGBB) of team 0 and team 1 once told apart. */
+    val teamColours: Pair<Int, Int>? = null,
+    /** Direction of play and estimated possession, once a line-up has been seen. */
+    val play: PlayContext? = null,
 )
 
 /**
@@ -115,6 +122,9 @@ class PanoramaSession @Inject constructor(
     private val motion = MotionActivityAnalyzer()
     private val courtModel = CourtModel()
     private val blobs = MotionBlobDetector()
+    private val teams = TeamColourClassifier()
+    private val playTracker = PlayDirectionTracker()
+    private var lastHdMs = 0L
     @Volatile private var recorder: AiDebugRecorder? = null
     @Volatile private var lastRect = VirtualCameraRect.FULL
     @Volatile private var latestTarget: FocusTarget? = null
@@ -157,6 +167,8 @@ class PanoramaSession @Inject constructor(
         motion.reset()
         courtModel.reset()
         blobs.reset()
+        teams.reset()
+        playTracker.reset()
         latestTarget = null
         if (_state.value.recordingAi) openRecorder()
 
@@ -355,10 +367,24 @@ class PanoramaSession @Inject constructor(
                 blobs.detect(frame, courtModel)
             }
             val court = courtModel.extents()
-            val target = estimator.estimate(dets, m, frame.timestampMs, court)
+            // Teams by jersey colour → direction of play (from line-ups) → estimated possession.
+            val tagged = teams.classify(frame, dets, courtModel.floorColour)
+            val play = playTracker.update(tagged, court, frame.timestampMs)
+            val target = estimator.estimate(tagged, m, frame.timestampMs, court, play)
             latestTarget = target
-            recorder?.record(frame, target, lastRect, dets, court)
-            if (_state.value.courtFound != (court != null)) _state.update { it.copy(courtFound = court != null) }
+            val rec = recorder
+            rec?.record(frame, target, lastRect, tagged, court)
+            if (rec != null && frame.timestampMs - lastHdMs >= 2_000) {
+                lastHdMs = frame.timestampMs
+                scope.launch { compositor.captureVirtualFrame(1600, 900)?.let { rec.recordHd(it) } }
+            }
+            val st = _state.value
+            val colours = teams.teamColours()
+            if (st.courtFound != (court != null) || st.teamColours != colours || st.play?.attackDir?.contentEquals(play?.attackDir) != true ||
+                st.play?.possession != play?.possession
+            ) {
+                _state.update { it.copy(courtFound = court != null, teamColours = colours, play = play) }
+            }
 
             if (frame.timestampMs - lastMiniMapMs >= 250) {
                 lastMiniMapMs = frame.timestampMs
