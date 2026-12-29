@@ -1,8 +1,12 @@
 package com.example.salibandystreamingapp.presentation.panorama
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
 import com.example.salibandystreamingapp.domain.panorama.ActionFocusEstimator
+import com.example.salibandystreamingapp.domain.panorama.CourtModel
+import com.example.salibandystreamingapp.domain.panorama.DetectionKind
+import com.example.salibandystreamingapp.domain.panorama.MotionBlobDetector
 import com.example.salibandystreamingapp.domain.panorama.AnalysisFrame
 import com.example.salibandystreamingapp.domain.panorama.Detection
 import com.example.salibandystreamingapp.domain.panorama.FocusSource
@@ -22,6 +26,7 @@ import com.example.salibandystreamingapp.domain.port.outbound.PanoramaCompositor
 import com.example.salibandystreamingapp.domain.port.outbound.RemoteCameraReceiverPort
 import com.example.salibandystreamingapp.infrastructure.camera.CameraFovEstimator
 import com.example.salibandystreamingapp.infrastructure.storage.PanoramaSettingsStore
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,7 +42,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.nio.ByteBuffer
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
@@ -64,6 +73,11 @@ data class PanoramaUiState(
     val aligning: Boolean = false,
     /** Result of the last auto-alignment, for the panel. */
     val alignMessage: String? = null,
+    /** Playing floor found from its colour (needed for "goal in view"). */
+    val courtFound: Boolean = false,
+    /** Saving AI debug data (panorama snapshots + log) for offline tuning. */
+    val recordingAi: Boolean = false,
+    val recordingPath: String? = null,
 )
 
 /**
@@ -89,6 +103,7 @@ class PanoramaSession @Inject constructor(
     private val detector: ObjectDetectorPort,
     private val settings: PanoramaSettingsStore,
     private val fovEstimator: CameraFovEstimator,
+    @ApplicationContext private val context: Context,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val _state = MutableStateFlow(PanoramaUiState())
@@ -98,6 +113,10 @@ class PanoramaSession @Inject constructor(
     private val controller = VirtualCameraController()   // guarded by synchronized(controller)
     private val estimator = ActionFocusEstimator()
     private val motion = MotionActivityAnalyzer()
+    private val courtModel = CourtModel()
+    private val blobs = MotionBlobDetector()
+    @Volatile private var recorder: AiDebugRecorder? = null
+    @Volatile private var lastRect = VirtualCameraRect.FULL
     @Volatile private var latestTarget: FocusTarget? = null
     @Volatile private var detectorAvailable = false
     private var lastMiniMapMs = 0L
@@ -136,7 +155,10 @@ class PanoramaSession @Inject constructor(
         }
         estimator.reset()
         motion.reset()
+        courtModel.reset()
+        blobs.reset()
         latestTarget = null
+        if (_state.value.recordingAi) openRecorder()
 
         val job = Job(scope.coroutineContext[Job])
         sessionJob = job
@@ -188,6 +210,7 @@ class PanoramaSession @Inject constructor(
                 }
                 val rect = PanoramaGeometry.fitRect(out.x, out.y, out.widthFraction, st.params, 16f / 9f)
                 compositor.setVirtualCamera(rect)
+                lastRect = rect
                 if (abs(rect.centerX - lastPublished.centerX) > 0.003f ||
                     abs(rect.widthFraction - lastPublished.widthFraction) > 0.003f ||
                     st.focusSource != out.source
@@ -207,6 +230,8 @@ class PanoramaSession @Inject constructor(
         receiver.stop()
         compositor.disablePanorama()
         latestTarget = null
+        recorder?.close()
+        recorder = null
         _state.update {
             it.copy(active = false, remoteState = RemoteCameraState.IDLE, miniMap = null,
                 detections = emptyList(), focusSource = null)
@@ -239,11 +264,34 @@ class PanoramaSession @Inject constructor(
 
     private fun applyTuning(t: FollowTuning) {
         synchronized(controller) { controller.config = t.controllerConfig() }
-        estimator.config = t.estimatorConfig()
+        // The estimator must know the widest frame the compositor can really show, or its
+        // "keep the goal in view" maths would assume a wider picture than viewers get.
+        val maxCrop = PanoramaGeometry.fitRect(0.5f, 0.5f, 1f, _state.value.params, 16f / 9f).widthFraction
+        estimator.config = t.estimatorConfig().copy(maxWidth = maxCrop)
+    }
+
+    /** Start/stop saving AI debug data (panorama snapshots + log) for offline tuning. */
+    fun setRecordingAi(on: Boolean) {
+        _state.update { it.copy(recordingAi = on) }
+        if (on && _state.value.active) openRecorder()
+        if (!on) {
+            recorder?.close()
+            recorder = null
+            _state.update { it.copy(recordingPath = null) }
+        }
+    }
+
+    private fun openRecorder() {
+        recorder?.close()
+        val base = context.getExternalFilesDir("pano_debug") ?: File(context.filesDir, "pano_debug")
+        val dir = File(base, SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()))
+        recorder = AiDebugRecorder(dir)
+        _state.update { it.copy(recordingPath = dir.absolutePath) }
     }
 
     fun updateParams(params: PanoramaParams, persist: Boolean) {
         _state.update { it.copy(params = params) }
+        applyTuning(_state.value.tuning)
         compositor.updatePanoramaParams(params)
         if (_state.value.remoteState != RemoteCameraState.CONNECTED) {
             synchronized(controller) { controller.allowedRange = PanoramaGeometry.mainCoverage(params) }
@@ -296,9 +344,21 @@ class PanoramaSession @Inject constructor(
 
     private fun analyze(frame: AnalysisFrame) {
         try {
+            courtModel.update(frame)
             val m = motion.analyze(frame)
-            val dets = if (detectorAvailable) detector.detect(frame) else emptyList()
-            latestTarget = estimator.estimate(dets, m, frame.timestampMs)
+            // With an AI model: its people (feet on the court) and ball. Without: moving blobs on the court.
+            val dets = if (detectorAvailable) {
+                detector.detect(frame).filter {
+                    it.kind == DetectionKind.BALL || courtModel.isOnCourt(it.centerX, it.centerY + it.height / 2f)
+                }
+            } else {
+                blobs.detect(frame, courtModel)
+            }
+            val court = courtModel.extents()
+            val target = estimator.estimate(dets, m, frame.timestampMs, court)
+            latestTarget = target
+            recorder?.record(frame, target, lastRect, dets, court)
+            if (_state.value.courtFound != (court != null)) _state.update { it.copy(courtFound = court != null) }
 
             if (frame.timestampMs - lastMiniMapMs >= 250) {
                 lastMiniMapMs = frame.timestampMs

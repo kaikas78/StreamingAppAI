@@ -14,13 +14,15 @@ data class FollowTuning(
 ) {
     fun controllerConfig(base: VirtualCameraController.Config = VirtualCameraController.Config()): VirtualCameraController.Config {
         val s = speed.coerceIn(0f, 1f)
-        // Calibrated so the default (0.7) behaves like the O2U18 operator measured in
-        // training/camerawork_report.json, a bit snappier; 1.0 = fast breaks.
+        // Default (0.7) tuned in a simulated game to change direction about as often as the
+        // O2U18 operator (≈ 7.5 times/min, training/camerawork_report.json) instead of the
+        // 33/min measured from the 2026-12-19 stream; 1.0 = follows fast breaks closely.
         return base.copy(
-            smoothTimeSec = lerp(1.2f, 0.25f, s),
-            maxPanSpeed = lerp(0.3f, 1.2f, s),
-            deadZoneFraction = lerp(0.18f, 0.06f, s),
+            smoothTimeSec = lerp(1.0f, 0.25f, s),
+            maxPanSpeed = lerp(0.4f, 1.4f, s),
+            deadZoneFraction = lerp(0.20f, 0.07f, s),
             maxZoomSpeed = lerp(0.06f, 0.2f, s),
+            retargetDelaySec = lerp(0.5f, 0.1f, s),
             minWidth = minWidth.coerceIn(0.2f, 1f),
         )
     }

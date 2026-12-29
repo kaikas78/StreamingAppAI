@@ -49,6 +49,11 @@ class VirtualCameraController(config: Config = Config()) {
         /** Panorama heights per second (operator tilts very little). */
         val maxTiltSpeed: Float = 0.06f,
         val tiltSmoothTimeSec: Float = 1.5f,
+        /**
+         * A new pan starts only after the target has stayed outside the dead zone this long.
+         * Stops short flickers of the target from turning into back-and-forth pans.
+         */
+        val retargetDelaySec: Float = 0.3f,
     )
 
     data class Output(val x: Float, val y: Float, val widthFraction: Float, val source: FocusSource?)
@@ -62,6 +67,7 @@ class VirtualCameraController(config: Config = Config()) {
     private var y = config.centerY
     private var vy = 0f
     private var lockedY = config.centerY
+    private var retargetSinceSec: Double? = null
     private var lastSource: FocusSource? = null
 
     private var manualX: Float? = null
@@ -76,6 +82,7 @@ class VirtualCameraController(config: Config = Config()) {
         w = widthFraction.coerceIn(config.minWidth, config.maxWidth); lockedW = w
         vx = 0f; vw = 0f
         y = config.centerY; lockedY = y; vy = 0f
+        retargetSinceSec = null
         manualX = null; manualW = null; manualUntilSec = Double.NEGATIVE_INFINITY
         lastSource = null
     }
@@ -102,8 +109,20 @@ class VirtualCameraController(config: Config = Config()) {
 
         if (wantX != null) {
             val clamped = wantX.coerceIn(allowedRange.start, allowedRange.endInclusive)
-            // Manual aims bypass the dead zone — the operator meant exactly there.
-            if (manual || abs(clamped - lockedX) > config.deadZoneFraction * w) lockedX = clamped
+            when {
+                // Manual aims bypass the dead zone and the delay — the operator meant exactly there.
+                manual -> { lockedX = clamped; retargetSinceSec = null }
+                abs(clamped - lockedX) > config.deadZoneFraction * w -> {
+                    val since = retargetSinceSec
+                    if (config.retargetDelaySec <= 0f || (since != null && nowSec - since >= config.retargetDelaySec)) {
+                        lockedX = clamped
+                        retargetSinceSec = null
+                    } else if (since == null) {
+                        retargetSinceSec = nowSec
+                    }
+                }
+                else -> retargetSinceSec = null
+            }
         }
         if (wantW != null) {
             val cw = wantW.coerceIn(config.minWidth, config.maxWidth)

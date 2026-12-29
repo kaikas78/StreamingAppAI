@@ -170,6 +170,16 @@ fun PanoramaPanel(
                 LabeledSlider("Room ahead of play", t.lead * 100f, 0f..100f, "%",
                     { viewModel.previewTuning(t.copy(lead = it / 100f)) }, viewModel::commitTuning)
                 Text(
+                    if (st.courtFound) "Court found — goal kept in view near the ends."
+                    else "Looking for the court floor… (goal-in-view starts once found)",
+                    color = text.copy(alpha = 0.7f), fontSize = 11.sp,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Save AI data for tuning (≈1 MB/min)", color = text, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    Switch(checked = st.recordingAi, onCheckedChange = viewModel::setRecordingAi)
+                }
+                st.recordingPath?.let { Text("Saving to: $it", color = text.copy(alpha = 0.7f), fontSize = 10.sp) }
+                Text(
                     "Following: ${st.focusSource?.name ?: "—"} · AI model: " +
                         if (st.detectorAvailable) "on" else "off (motion only — add models/detector.tflite)",
                     color = text.copy(alpha = 0.7f), fontSize = 11.sp,

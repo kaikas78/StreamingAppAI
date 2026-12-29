@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import kotlin.math.abs
 
 class ActionFocusEstimatorTest {
 
@@ -55,7 +56,7 @@ class ActionFocusEstimatorTest {
 
     @Test
     fun `players target is the median x`() {
-        val e = ActionFocusEstimator(ActionFocusEstimator.Config(motionBlend = 0f))
+        val e = ActionFocusEstimator()
         val t = e.estimate(listOf(person(0.1f), person(0.4f), person(0.45f), person(0.5f), person(0.95f)), null, 0)
         assertEquals(0.45f, t!!.x, 1e-5f)
     }
@@ -97,8 +98,8 @@ class ActionFocusEstimatorTest {
         val e = ActionFocusEstimator()
         var t: FocusTarget? = null
         var x = 0.3f
-        for (i in 0 until 8) { t = e.estimate(listOf(ball(x)), null, i * 100L); x += 0.05f }
-        val ballX = x - 0.05f
+        for (i in 0 until 20) { t = e.estimate(listOf(ball(x)), null, i * 100L); x += 0.03f }
+        val ballX = x - 0.03f
         assertTrue(t!!.x > ballX + 0.03f, "target ${t.x} vs ball $ballX")
     }
 
@@ -107,9 +108,21 @@ class ActionFocusEstimatorTest {
         val e = ActionFocusEstimator()
         var t: FocusTarget? = null
         var x = 0.7f
-        for (i in 0 until 8) { t = e.estimate(listOf(ball(x)), null, i * 100L); x -= 0.05f }
-        val ballX = x + 0.05f
+        for (i in 0 until 20) { t = e.estimate(listOf(ball(x)), null, i * 100L); x -= 0.03f }
+        val ballX = x + 0.03f
         assertTrue(t!!.x < ballX - 0.03f, "target ${t.x} vs ball $ballX")
+    }
+
+    @Test
+    fun `no lead room for short back-and-forth passing`() {
+        val e = ActionFocusEstimator()
+        var t: FocusTarget? = null
+        for (i in 0 until 40) {
+            // Moves 0.03 per step but flips direction every 0.3 s.
+            val x = 0.5f + if ((i / 3) % 2 == 0) 0.03f * (i % 3) else 0.06f - 0.03f * (i % 3)
+            t = e.estimate(listOf(ball(x)), null, i * 100L)
+            assertTrue(abs(t!!.x - x) < 0.02f, "step $i target ${t.x} vs ball $x")
+        }
     }
 
     @Test
@@ -125,8 +138,67 @@ class ActionFocusEstimatorTest {
         val e = ActionFocusEstimator(FollowTuning(lead = 0f).estimatorConfig())
         var t: FocusTarget? = null
         var x = 0.3f
-        for (i in 0 until 8) { t = e.estimate(listOf(ball(x)), null, i * 100L); x += 0.05f }
-        assertEquals(x - 0.05f, t!!.x, 1e-4f)
+        for (i in 0 until 20) { t = e.estimate(listOf(ball(x)), null, i * 100L); x += 0.03f }
+        assertEquals(x - 0.03f, t!!.x, 1e-4f)
+    }
+
+    @Test
+    fun `follows the bigger group, not the average of everyone`() {
+        val e = ActionFocusEstimator()
+        val group = listOf(0.72f, 0.74f, 0.75f, 0.76f, 0.77f, 0.78f).map { person(it) }
+        val others = listOf(0.18f, 0.20f, 0.22f).map { person(it) }
+        val t = e.estimate(group + others, null, 0)!!
+        assertEquals(0.753f, t.x, 0.01f)   // the average of all nine would be ~0.57
+    }
+
+    @Test
+    fun `stays with the current group when another is only slightly bigger`() {
+        val e = ActionFocusEstimator()
+        val a = listOf(0.23f, 0.25f, 0.27f, 0.25f, 0.24f).map { person(it) }
+        val b = listOf(0.73f, 0.75f, 0.77f, 0.75f, 0.74f, 0.76f).map { person(it) }
+        var t: FocusTarget? = null
+        for (i in 0 until 5) t = e.estimate(a, null, i * 100L)
+        for (i in 5 until 15) t = e.estimate(a + b, null, i * 100L)
+        assertTrue(t!!.x < 0.4f, "jumped to the other group: ${t.x}")
+    }
+
+    @Test
+    fun `switches when play has clearly moved`() {
+        val e = ActionFocusEstimator()
+        val a = listOf(0.23f, 0.25f, 0.27f, 0.25f, 0.24f).map { person(it) }
+        val b = listOf(0.73f, 0.75f, 0.77f, 0.75f, 0.74f, 0.76f).map { person(it) }
+        var t: FocusTarget? = null
+        for (i in 0 until 5) t = e.estimate(a, null, i * 100L)
+        val first = e.estimate(b + person(0.25f), null, 500L)!!
+        assertTrue(first.x < 0.7f, "target jumped instantly: ${first.x}")   // smoothed, not a cut
+        for (i in 6 until 40) t = e.estimate(b + person(0.25f), null, i * 100L)
+        assertEquals(0.75f, t!!.x, 0.02f)
+    }
+
+    @Test
+    fun `keeps the goal in view when play is near it`() {
+        val c = ActionFocusEstimator.Config(minWidth = 0.3f, maxWidth = 0.3f)
+        val players = listOf(0.30f, 0.31f, 0.32f).map { person(it) }
+        val court = CourtExtents(0.05f, 0.95f)
+        val withCourt = ActionFocusEstimator(c).estimate(players, null, 0, court)!!
+        // goal line 0.05 + 0.09 × 0.9 = 0.131; frame 0.3 wide ⇒ centre ≤ 0.131 + 0.15 − 0.015
+        assertEquals(0.266f, withCourt.x, 1e-3f)
+        val without = ActionFocusEstimator(c).estimate(players, null, 0)!!
+        assertEquals(0.31f, without.x, 1e-4f)
+    }
+
+    @Test
+    fun `keeps the goal in view while attacking towards it from mid-court`() {
+        val e = ActionFocusEstimator()
+        val court = CourtExtents(0.05f, 0.95f)
+        var t: FocusTarget? = null
+        var x = 0.58f
+        for (i in 0 until 30) {
+            t = e.estimate(listOf(x - 0.01f, x, x + 0.01f).map { person(it) }, null, i * 100L, court)
+            x -= 0.006f   // steady attack to the left
+        }
+        // frame 0.5 wide: goal line 0.131 ⇒ centre ≤ 0.131 + 0.25 − 0.025
+        assertTrue(t!!.x <= 0.356f + 1e-4f, "goal out of frame: centre ${t.x}")
     }
 
     @Test
