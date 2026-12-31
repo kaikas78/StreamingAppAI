@@ -8,6 +8,7 @@ import com.example.salibandystreamingapp.domain.panorama.ActionFocusEstimator
 import com.example.salibandystreamingapp.domain.panorama.CameraPlacement
 import com.example.salibandystreamingapp.domain.panorama.CameraRig
 import com.example.salibandystreamingapp.domain.panorama.CourtCalibration
+import com.example.salibandystreamingapp.domain.panorama.CourtDetector
 import com.example.salibandystreamingapp.domain.panorama.CourtFraming
 import com.example.salibandystreamingapp.domain.panorama.CourtModel
 import com.example.salibandystreamingapp.domain.panorama.DetectionKind
@@ -111,6 +112,10 @@ data class PanoramaUiState(
     /** Court lines (panorama polylines) of the saved or previewed calibration, for the mini-map. */
     val courtOutline: List<List<FloatArray>>? = null,
     val courtMessage: String? = null,
+    /** Automatic rink detection running / retrying. */
+    val courtDetecting: Boolean = false,
+    /** The saved court came from automatic detection (vs. tapped by hand). */
+    val courtAuto: Boolean = false,
 )
 
 /**
@@ -150,6 +155,12 @@ class PanoramaSession @Inject constructor(
     private val courtEstimator = ActionFocusEstimator()
     @Volatile private var courtCal: CourtCalibration? = null
     private var previewCal: CourtCalibration? = null
+    /** Automatic rink detection: wanted, running, last try, best result so far and tries. */
+    @Volatile private var detectWanted = false
+    @Volatile private var detectRunning = false
+    private var lastDetectMs = 0L
+    private var detectBest: CourtDetector.Result? = null
+    private var detectTries = 0
     private val motion = MotionActivityAnalyzer()
     private val courtModel = CourtModel()
     private val blobs = MotionBlobDetector()
@@ -211,6 +222,7 @@ class PanoramaSession @Inject constructor(
             controller.reset(0.5f, 0.9f)
             controller.allowedRange = PanoramaGeometry.coverageWithoutRemote(params)
         }
+        if (_state.value.placement != CameraPlacement.SIDE_CENTRE && courtCal == null) requestAutoDetect()
         estimator.reset()
         courtEstimator.reset()
         motion.reset()
@@ -381,7 +393,66 @@ class PanoramaSession @Inject constructor(
         }
         applyTuning(_state.value.tuning)
         refreshOutline()
+        if (p != CameraPlacement.SIDE_CENTRE && courtCal == null) requestAutoDetect()
         scope.launch { settings.setPlacement(p) }
+    }
+
+    /**
+     * Find the rink automatically from the boards. Runs on the next analysis frames
+     * (every 2 s, up to 8 tries — players move, so a later frame may see more board),
+     * keeping the best match; accepts at once on a very good match.
+     */
+    fun requestAutoDetect() {
+        detectWanted = true
+        detectBest = null
+        detectTries = 0
+        _state.update {
+            it.copy(courtDetecting = true,
+                courtMessage = if (it.active) "Looking for the rink…" else "The rink is searched for when the stream starts.")
+        }
+    }
+
+    private fun maybeDetectCourt(frame: AnalysisFrame) {
+        if (!detectWanted || detectRunning || frame.timestampMs - lastDetectMs < 2_000) return
+        lastDetectMs = frame.timestampMs
+        detectRunning = true
+        val params = _state.value.params
+        scope.launch {
+            try {
+                val r = CourtDetector.detect(frame, params)
+                detectTries++
+                if (r.calibration != null && r.fit > (detectBest?.fit ?: -1f)) detectBest = r
+                val best = detectBest
+                val done = (best != null && best.fit >= CourtDetector.GOOD_FIT) || detectTries >= 8
+                if (done) {
+                    detectWanted = false
+                    if (best?.calibration != null && best.fit >= CourtDetector.MIN_FIT) {
+                        applyCourt(best.calibration, auto = true)
+                        _state.update {
+                            it.copy(courtDetecting = false, courtMessage = best.message + " — check the yellow lines on the mini-map.")
+                        }
+                    } else {
+                        _state.update {
+                            it.copy(courtDetecting = false,
+                                courtMessage = "Couldn't find the rink automatically (${r.message}). Mark the corners by hand.")
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Court detection failed", e)
+            } finally {
+                detectRunning = false
+            }
+        }
+    }
+
+    private fun applyCourt(cal: CourtCalibration, auto: Boolean) {
+        courtCal = cal
+        courtEstimator.reset(); playTracker.reset()
+        _state.update { it.copy(courtCalibrated = true, courtAuto = auto) }
+        refreshOutline()
+        applyTuning(_state.value.tuning)
+        scope.launch { settings.saveCourtCalibration(cal) }
     }
 
     /** Starts tapping court points on the mini-map. */
@@ -390,8 +461,23 @@ class PanoramaSession @Inject constructor(
             _state.update { it.copy(courtMessage = "Start the stream first — the corners are marked on the live mini-map.") }
             return
         }
-        previewCal = null
-        _state.update { it.copy(marking = true, markPoints = emptyList(), markSecondAtCentre = secondAtCentre, courtMessage = null) }
+        detectWanted = false
+        // Start from the current court (e.g. found automatically) when its points are in the picture,
+        // so a correction only needs the wrong points moved.
+        val params = _state.value.params
+        val start = courtCal?.let { cal ->
+            val sets = if (secondAtCentre) listOf(
+                listOf(0f to 0f, 0f to 1f, 0.5f to 1f, 0.5f to 0f), listOf(1f to 0f, 1f to 1f, 0.5f to 1f, 0.5f to 0f),
+            ) else listOf(listOf(0f to 0f, 0f to 1f, 1f to 1f, 1f to 0f))
+            sets.map { set -> set.map { (u, v) -> cal.courtToPanorama(u, v, params).let { q -> q[0] to q[1] } } }
+                .firstOrNull { pts -> pts.all { (pu, pv) -> pu in 0.01f..0.99f && pv in 0.01f..0.99f } }
+        }.orEmpty()
+        previewCal = if (start.size == 4) CourtCalibration.fromPanoramaPoints(start, params, secondAtCentre) else null
+        _state.update {
+            it.copy(marking = true, markPoints = start, markSecondAtCentre = secondAtCentre,
+                courtMessage = if (start.isNotEmpty()) "Tap near a point to move it, then Save." else null,
+                courtDetecting = false)
+        }
         refreshOutline()
     }
 
@@ -421,13 +507,9 @@ class PanoramaSession @Inject constructor(
 
     fun saveMarking() {
         val cal = previewCal ?: return
-        courtCal = cal
         previewCal = null
-        courtEstimator.reset(); playTracker.reset()
-        _state.update { it.copy(marking = false, markPoints = emptyList(), courtCalibrated = true, courtMessage = "Court saved.") }
-        refreshOutline()
-        applyTuning(_state.value.tuning)
-        scope.launch { settings.saveCourtCalibration(cal) }
+        _state.update { it.copy(marking = false, markPoints = emptyList(), courtMessage = "Court saved.") }
+        applyCourt(cal, auto = false)
     }
 
     fun cancelMarking() {
@@ -438,7 +520,7 @@ class PanoramaSession @Inject constructor(
 
     fun clearCourt() {
         courtCal = null
-        _state.update { it.copy(courtCalibrated = false, courtMessage = null) }
+        _state.update { it.copy(courtCalibrated = false, courtAuto = false, courtMessage = null) }
         refreshOutline()
         applyTuning(_state.value.tuning)
         scope.launch { settings.saveCourtCalibration(null) }
@@ -578,6 +660,7 @@ class PanoramaSession @Inject constructor(
 
     private fun analyze(frame: AnalysisFrame) {
         try {
+            maybeDetectCourt(frame)
             courtModel.update(frame)
             val m = motion.analyze(frame)
             // With an AI model: its people (feet on the court) and ball. Without: moving blobs on the court.

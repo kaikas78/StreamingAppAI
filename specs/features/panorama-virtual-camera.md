@@ -287,3 +287,20 @@ The operator picks the cameras in the PANO panel ("Cameras"):
   the crop 99.9–100 % behind a goal and in a corner.
 - Known limit: the virtual camera keeps the camera's own horizon. A strongly tilted
   camera panned far to the side shows slightly slanted verticals.
+
+### Automatic rink detection (added 2026-12-31)
+
+`CourtDetector` finds the rink from its white boards, so a camera mounted out of reach
+(e.g. 4 m up behind a goal) needs no tapping:
+- candidate floor colours (top 3 in the lower picture) → floor mask minus white boards →
+  connected regions (court separated from the hall floor by the boards, even if same colour)
+- region must be ≥ 30 % enclosed by boards; outer edge → viewing directions → up to five
+  straight board lines by RANSAC on great circles (exact for any lens; rounded corners ignored)
+- metric reconstruction: two parallel side boards + one end board give the floor plane and
+  the court (width = 20 m; length from the second end board if seen, else 2 × width);
+  every line assignment is scored by IoU with the floor region.
+- Runs automatically (every 2 s, best of up to 8 tries, accepted at IoU ≥ 0.85 or ≥ 0.75
+  after 8) when a non-side position is chosen and no court is saved; "Find the rink again"
+  in the panel. Manual marking stays as a fallback and starts from the found corners.
+- Synthetic halls (behind goal 2–4 m up, corner, side, off-centre; same/different floor
+  outside; players): found 7/7, median court error 0.5–2.6 m.

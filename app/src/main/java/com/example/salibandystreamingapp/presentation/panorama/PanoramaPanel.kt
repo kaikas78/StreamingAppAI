@@ -310,12 +310,20 @@ private fun CameraPositionSection(st: PanoramaUiState, vm: PanoramaViewModel) {
         }
     } else {
         Text(
-            if (st.courtCalibrated) "Court marked — the AI follows play in court coordinates."
-            else "Court not marked yet: until then the AI assumes a side view.",
+            when {
+                st.courtDetecting -> "Looking for the rink from its boards…"
+                st.courtCalibrated && st.courtAuto -> "Rink found automatically — check that the yellow lines follow the boards."
+                st.courtCalibrated -> "Court marked by hand — the AI follows play in court coordinates."
+                else -> "Court not found yet: until then the AI assumes a side view."
+            },
             color = if (st.courtCalibrated) text else Color(0xFFFFC107), fontSize = 11.sp,
         )
+        Button(onClick = vm::findCourt, enabled = !st.courtDetecting) {
+            Text(if (st.courtCalibrated) "Find the rink again" else "Find the rink automatically", fontSize = 11.sp)
+        }
+        Text("Or mark / correct by hand on the mini-map:", color = text.copy(alpha = 0.75f), fontSize = 11.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Button(onClick = { vm.startMarking(false) }) { Text("Mark 4 corners", fontSize = 11.sp) }
+            Button(onClick = { vm.startMarking(false) }) { Text("4 corners", fontSize = 11.sp) }
             Button(onClick = { vm.startMarking(true) }) { Text("Far end + centre line", fontSize = 11.sp) }
         }
         if (st.courtCalibrated) Button(onClick = vm::clearCourt) { Text("Clear court", fontSize = 11.sp) }

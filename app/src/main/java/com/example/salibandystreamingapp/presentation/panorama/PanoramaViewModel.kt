@@ -31,6 +31,7 @@ class PanoramaViewModel @Inject constructor(
     fun cancelMarking() = session.cancelMarking()
     fun saveMarking() = session.saveMarking()
     fun clearCourt() = session.clearCourt()
+    fun findCourt() = session.requestAutoDetect()
 
     /** Mini-map tap: places a court point while marking, otherwise aims the camera there. */
     fun miniMapTap(pu: Float, pv: Float) {
