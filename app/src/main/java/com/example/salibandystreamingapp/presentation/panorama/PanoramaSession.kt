@@ -426,8 +426,10 @@ class PanoramaSession @Inject constructor(
                 val done = (best != null && best.fit >= CourtDetector.GOOD_FIT) || detectTries >= 8
                 if (done) {
                     detectWanted = false
-                    if (best?.calibration != null && best.fit >= CourtDetector.MIN_FIT) {
-                        applyCourt(best.calibration, auto = true)
+                    // Local copy: smart casts don't work on properties of classes from another module (:shared).
+                    val cal = best?.calibration
+                    if (best != null && cal != null && best.fit >= CourtDetector.MIN_FIT) {
+                        applyCourt(cal, auto = true)
                         _state.update {
                             it.copy(courtDetecting = false, courtMessage = best.message + " — check the yellow lines on the mini-map.")
                         }
