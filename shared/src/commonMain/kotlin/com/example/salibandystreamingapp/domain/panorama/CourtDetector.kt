@@ -8,16 +8,20 @@ import kotlin.random.Random
 /**
  * Finds the floorball rink automatically in a panorama snapshot.
  *
- * The rink is a 40 × 20 m rectangle with rounded corners, enclosed by white boards.
+ * The rink is a 40 × 20 m rectangle with rounded corners, enclosed by boards of any
+ * colour — white, black, or covered with sponsor ads and stickers. Nothing assumes the
+ * board colour: the boards only have to differ from the court floor.
  *  1. Candidate floor colours: the most common colours in the lower part of the picture
- *     (ignoring black = uncovered and white = boards). Trying several handles both a
+ *     (similar shades merged, black = uncovered ignored). Trying several handles both a
  *     court laid on a differently coloured hall floor and one on the same floor.
- *  2. For each colour, the floor mask (with thin painted lines closed) minus the white
- *     boards is split into connected regions; the biggest ones are candidates. The
- *     boards are what separates the court from the hall floor around it.
- *  3. A candidate must be mostly enclosed by boards. Its outer edge (holes = players are
- *     filled) is turned into viewing directions, and up to five straight board lines are
- *     fitted with RANSAC. A straight line on the floor is a great circle of directions,
+ *  2. For each colour, the floor mask is split into connected regions — once strict
+ *     (so even a thin far board separates the court from the hall floor) and once with
+ *     1-pixel gaps closed (so a thin painted line doesn't cut the court). Neighbouring
+ *     regions separated only by a thin gap (e.g. a painted centre line) are also tried
+ *     together.
+ *  3. Each candidate's outer edge (holes = players are filled) is turned into viewing
+ *     directions, and up to five straight board lines are fitted with RANSAC. A straight
+ *     line on the floor is a great circle of directions,
  *     so the fit is exact for any lens. The rounded corners simply fall outside the lines.
  *  4. Metric reconstruction: two parallel side boards give the court's long direction,
  *     an end board gives the short one, and from those the floor plane follows (the
@@ -26,12 +30,15 @@ import kotlin.random.Random
  *     assignment of lines to sides/ends is tried, and the one whose court outline best
  *     overlaps the floor region (IoU) wins. Behind a goal the near end may be out of the
  *     picture — three boards are enough.
+ *  5. The rink lies inside the hall: a candidate that contains a smaller good candidate
+ *     (the hall floor around the rink) is dropped.
  *
- * Verified on synthetic halls (behind a goal 2–4 m up, corner, side, off-centre; same or
- * different floor outside; players on court): found every time, median court-position
- * error 0.5–2.6 m. Coloured sponsor boards still block the floor colour, but if far too
- * little of the edge is white the "enclosed by boards" check rejects the region; then
- * mark the corners by hand.
+ * Verified on synthetic halls (behind a goal, corner, side; white, black and sponsor-ad
+ * boards; same or different floor outside; hall walls; painted centre line; players on
+ * court): found every time; median court-position error ≈ 0.5 m behind a goal, 1–2 m
+ * from the side, 1.3–3 m from a corner (the near boards hide their floor line there).
+ * Weak spots: a board colour very close to the floor's, or big other-sport markings in
+ * the court's colour. Then correct by hand.
  */
 object CourtDetector {
 
@@ -54,41 +61,59 @@ object CourtDetector {
         val img = Img.downscale(frame, WORK_WIDTH)
         val w = img.w; val h = img.h; val n = w * h
         val black = BooleanArray(n) { img.sum(it) < 30 }
-        val board = BooleanArray(n) { i ->
-            val mn = minOf(img.r[i], img.g[i], img.b[i]); val mx = maxOf(img.r[i], img.g[i], img.b[i])
-            mn > 150 && mx - mn < 45
-        }
         val dirs = Array(n) { i -> dir((i % w + 0.5f) / w, (i / w + 0.5f) / h, p) }
 
-        var best = Result(null, -1f, 0, false, "No court found — mark the corners by hand.")
-        for (colour in candidateColours(img, black, board)) {
-            val fl = BooleanArray(n) { i -> !black[i] && !board[i] && img.dist(i, colour) < COLOUR_TOLERANCE }
-            val closed = erode(dilate(fl, w, h), w, h)
-            val m = BooleanArray(n) { (fl[it] || closed[it]) && !board[it] }
-            val (labels, sizes) = components(m, w, h)
-            val order = sizes.indices.sortedByDescending { sizes[it] }.take(3)
-            for (ci in order) {
-                if (sizes[ci] < 0.02f * n) break
-                val comp = BooleanArray(n) { labels[it] == ci + 1 }
-                val r = fitRegion(comp, black, board, dirs, w, h, widthM, p)
-                if (r.fit > best.fit) best = r
+        class Cand(val region: BooleanArray, val area: Int, val result: Result)
+        val cands = ArrayList<Cand>()
+        var lastMessage = "No court found — mark the corners by hand."
+        for (colour in candidateColours(img, black)) {
+            val strict = BooleanArray(n) { i -> !black[i] && img.dist(i, colour) < COLOUR_TOLERANCE }
+            val closedOnly = erode(dilate(strict, w, h), w, h)
+            val closed = BooleanArray(n) { (strict[it] || closedOnly[it]) && !black[it] }
+            for (m in listOf(strict, closed)) {
+                val (labels, sizes) = components(m, w, h)
+                val regions = sizes.indices.sortedByDescending { sizes[it] }.take(4)
+                    .filter { sizes[it] >= 0.02f * n }
+                    .map { ci -> BooleanArray(n) { labels[it] == ci + 1 } }
+                val tries = ArrayList(regions)
+                // Neighbouring regions split by a thin gap (a painted line across the court).
+                for (i in regions.indices) {
+                    val grown = dilate(dilate(regions[i], w, h), w, h)
+                    for (j in i + 1 until regions.size) {
+                        if ((0 until n).count { grown[it] && regions[j][it] } > 5) {
+                            tries += BooleanArray(n) { regions[i][it] || regions[j][it] }
+                        }
+                    }
+                }
+                for (r in tries) {
+                    val filled = fillHoles(r, w, h)
+                    val res = fitRegion(filled, black, dirs, w, h, widthM, p)
+                    lastMessage = res.message
+                    if (res.calibration != null && res.fit >= MIN_FIT) cands += Cand(filled, filled.count { it }, res)
+                }
             }
         }
-        return best
+        if (cands.isEmpty()) return Result(null, -1f, 0, false, lastMessage)
+        // The rink is inside the hall: drop a candidate that contains a smaller good one.
+        val inner = cands.filter { outer ->
+            cands.none { c ->
+                c.area < 0.8f * outer.area &&
+                    (0 until n).count { c.region[it] && outer.region[it] } >= 0.9f * c.area
+            }
+        }
+        return (inner.ifEmpty { cands }).maxByOrNull { it.result.fit }!!.result
     }
 
     // ── region → court ───────────────────────────────────────────────────────
 
+    /** Fits a court to a (hole-filled) floor region. */
     private fun fitRegion(
-        comp: BooleanArray, black: BooleanArray, board: BooleanArray, dirs: Array<FloatArray>,
+        region: BooleanArray, black: BooleanArray, dirs: Array<FloatArray>,
         w: Int, h: Int, widthM: Float, p: PanoramaParams,
     ): Result {
-        val n = w * h
-        val region = fillHoles(comp, w, h)
         // Edge pixels of the region, away from the picture edge and uncovered (black) areas.
         var nearBlack = black
         repeat(3) { nearBlack = dilate(nearBlack, w, h) }
-        val nearBoard = dilate(dilate(board, w, h), w, h)
         val edge = ArrayList<Int>()
         for (y in 3 until h - 3) for (x in 3 until w - 3) {
             val i = y * w + x
@@ -96,7 +121,6 @@ object CourtDetector {
             if (!region[i - 1] || !region[i + 1] || !region[i - w] || !region[i + w]) edge += i
         }
         if (edge.size < 40) return Result(null, -1f, 0, false, "Too little court edge visible.")
-        if (edge.count { nearBoard[it] } < 0.3f * edge.size) return Result(null, -1f, 0, false, "Floor area not enclosed by boards.")
 
         val pts = edge.map { dirs[it] }
         val thr = 1.5f / w * PanoramaGeometry.panoramaHfovRad(p)
@@ -265,19 +289,29 @@ object CourtDetector {
         }
     }
 
-    /** The (up to) three most common colours of the lower 70 % of the picture. */
-    private fun candidateColours(img: Img, black: BooleanArray, board: BooleanArray): List<IntArray> {
+    /**
+     * The (up to) four most common colours of the lower 70 % of the picture, similar
+     * shades merged so one floor doesn't take several places.
+     */
+    private fun candidateColours(img: Img, black: BooleanArray): List<IntArray> {
         val counts = HashMap<Int, IntArray>()   // bin → (count, Σr, Σg, Σb)
         var total = 0
         for (y in (img.h * 0.3f).toInt() until img.h) for (x in 0 until img.w) {
             val i = y * img.w + x
-            if (black[i] || board[i]) continue
+            if (black[i]) continue
             val key = (img.r[i] / 24) * 10000 + (img.g[i] / 24) * 100 + img.b[i] / 24
             val c = counts.getOrPut(key) { IntArray(4) }
             c[0]++; c[1] += img.r[i]; c[2] += img.g[i]; c[3] += img.b[i]; total++
         }
-        return counts.values.sortedByDescending { it[0] }.take(3).filter { it[0] > 0.03f * total }
-            .map { intArrayOf(it[1] / it[0], it[2] / it[0], it[3] / it[0]) }
+        val accepted = ArrayList<IntArray>(); val share = ArrayList<Int>()
+        for (c in counts.values.sortedByDescending { it[0] }) {
+            val mean = intArrayOf(c[1] / c[0], c[2] / c[0], c[3] / c[0])
+            val hit = accepted.indexOfFirst { a -> abs(a[0] - mean[0]) + abs(a[1] - mean[1]) + abs(a[2] - mean[2]) < COLOUR_TOLERANCE }
+            if (hit >= 0) { share[hit] += c[0]; continue }
+            accepted += mean; share += c[0]
+            if (accepted.size >= 8) break
+        }
+        return accepted.indices.sortedByDescending { share[it] }.take(4).filter { share[it] > 0.03f * total }.map { accepted[it] }
     }
 
     private fun dilate(a: BooleanArray, w: Int, h: Int) = BooleanArray(a.size) { i ->

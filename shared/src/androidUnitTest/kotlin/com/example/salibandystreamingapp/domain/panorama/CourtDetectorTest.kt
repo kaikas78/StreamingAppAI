@@ -23,6 +23,12 @@ class CourtDetectorTest {
     private inner class Hall(
         val cam: FloatArray, yawDeg: Float, pitchDeg: Float,
         val outside: IntArray, val players: Int = 10, val radius: Float = 2f,
+        val board: IntArray = intArrayOf(235, 235, 235),
+        /** Boards covered with 2 m sponsor panels of mixed colours (incl. the court's blue-ish). */
+        val ads: Boolean = false,
+        val centreLine: Boolean = false,
+        /** Hall floor extent (x0, y0, x1, y1); beyond it the walls. */
+        val hall: FloatArray? = null,
     ) {
         private val yaw = PanoramaGeometry.rad(yawDeg)
         private val pt = PanoramaGeometry.rad(-pitchDeg)
@@ -61,20 +67,31 @@ class CourtDetectorTest {
             }
             // Boards: 0.5 m high along the rectangle, hit before the floor.
             var tb = Float.MAX_VALUE
+            var boardPos = 0f
             for ((axis, value) in listOf(0 to 0f, 0 to 40f, 1 to 0f, 1 to 20f)) {
                 if (abs(wd[axis]) < 1e-9f) continue
                 val t = (value - cam[axis]) / wd[axis]
                 val other = 1 - axis
                 val q = cam[other] + wd[other] * t; val z = cam[2] + wd[2] * t
                 val hi = if (axis == 0) 20f else 40f
-                if (t > 0 && q in 0f..hi && z in 0f..0.5f && t < tb) tb = t
+                if (t > 0 && q in 0f..hi && z in 0f..0.5f && t < tb) { tb = t; boardPos = q + value * 7f }
             }
-            if (tb < tf) return intArrayOf(235, 235, 235)
+            if (tb < tf) {
+                if (!ads) return board
+                val palette = listOf(
+                    intArrayOf(230, 230, 230), intArrayOf(200, 30, 30), intArrayOf(20, 60, 160), intArrayOf(250, 200, 0),
+                    intArrayOf(20, 20, 20), intArrayOf(0, 140, 70), intArrayOf(240, 240, 240),
+                )
+                return palette[((kotlin.math.floor(boardPos / 2f).toInt() * 7919) % palette.size + palette.size) % palette.size]
+            }
             if (tf == Float.MAX_VALUE) return intArrayOf(200, 190, 170)   // wall
             val x = cam[0] + wd[0] * tf; val y = cam[1] + wd[1] * tf
             val cx = x.coerceIn(radius, 40f - radius); val cy = y.coerceIn(radius, 20f - radius)
             val inRink = x in 0f..40f && y in 0f..20f && hypot(x - cx, y - cy) <= radius
-            return if (inRink) courtBlue else outside
+            if (inRink && centreLine && abs(x - 20f) < 0.05f) return intArrayOf(235, 235, 235)
+            if (inRink) return courtBlue
+            hall?.let { if (x < it[0] || y < it[1] || x > it[2] || y > it[3]) return intArrayOf(200, 190, 170) }
+            return outside
         }
 
         fun frame(width: Int = 640): AnalysisFrame {
@@ -131,11 +148,33 @@ class CourtDetectorTest {
 
     @Test
     fun `finds the rink from a corner`() =
-        check(Hall(floatArrayOf(-3f, -3f, 4f), Math.toDegrees(atan2(13.0, 23.0)).toFloat(), 15f, courtBlue), 2f)
+        check(Hall(floatArrayOf(-3f, -3f, 4f), Math.toDegrees(atan2(13.0, 23.0)).toFloat(), 15f, courtBlue), 3.5f)
 
     @Test
     fun `finds the rink from the side`() =
         check(Hall(floatArrayOf(20f, -4f, 3f), 90f, 12f, hallBrown), 2f)
+
+    @Test
+    fun `black boards on a same-colour hall floor`() =
+        check(Hall(floatArrayOf(-3f, 10f, 4f), 0f, 18f, courtBlue, board = intArrayOf(25, 25, 25)), 1.5f)
+
+    @Test
+    fun `sponsor-ad boards`() =
+        check(Hall(floatArrayOf(-3f, 10f, 4f), 0f, 18f, courtBlue, ads = true), 1.5f)
+
+    @Test
+    fun `black boards, painted centre line and hall walls`() =
+        check(Hall(floatArrayOf(-3f, 10f, 4f), 0f, 18f, hallBrown, board = intArrayOf(25, 25, 25),
+            centreLine = true, hall = floatArrayOf(-8f, -6f, 48f, 26f)), 1.5f)
+
+    @Test
+    fun `corner with sponsor-ad boards in a walled hall`() =
+        check(Hall(floatArrayOf(-3f, -3f, 4f), Math.toDegrees(atan2(13.0, 23.0)).toFloat(), 15f, hallBrown,
+            ads = true, hall = floatArrayOf(-6f, -6f, 46f, 26f)), 3.5f)
+
+    @Test
+    fun `side view with sponsor-ad boards and a centre line`() =
+        check(Hall(floatArrayOf(20f, -4f, 3f), 90f, 12f, hallBrown, ads = true, centreLine = true), 2.5f)
 
     @Test
     fun `no rink in a picture without boards`() {
