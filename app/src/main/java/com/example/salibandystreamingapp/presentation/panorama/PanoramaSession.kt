@@ -5,7 +5,10 @@ import android.graphics.Bitmap
 import android.util.Log
 import com.example.salibandystreamingapp.domain.model.CameraSource
 import com.example.salibandystreamingapp.domain.panorama.ActionFocusEstimator
+import com.example.salibandystreamingapp.domain.panorama.CameraPlacement
 import com.example.salibandystreamingapp.domain.panorama.CameraRig
+import com.example.salibandystreamingapp.domain.panorama.CourtCalibration
+import com.example.salibandystreamingapp.domain.panorama.CourtFraming
 import com.example.salibandystreamingapp.domain.panorama.CourtModel
 import com.example.salibandystreamingapp.domain.panorama.DetectionKind
 import com.example.salibandystreamingapp.domain.panorama.MotionBlobDetector
@@ -97,6 +100,17 @@ data class PanoramaUiState(
     /** Action camera over WiFi: stream URL in use and a short status line. */
     val actionCamUrl: String? = null,
     val actionCamStatus: String? = null,
+    /** Where the camera stands; anything but SIDE_CENTRE uses the court calibration. */
+    val placement: CameraPlacement = CameraPlacement.SIDE_CENTRE,
+    val courtCalibrated: Boolean = false,
+    /** Court-corner marking on the mini-map in progress, and the points tapped so far. */
+    val marking: Boolean = false,
+    val markPoints: List<Pair<Float, Float>> = emptyList(),
+    /** Second pair of marked points = centre line ends (behind a goal) instead of the other end. */
+    val markSecondAtCentre: Boolean = false,
+    /** Court lines (panorama polylines) of the saved or previewed calibration, for the mini-map. */
+    val courtOutline: List<List<FloatArray>>? = null,
+    val courtMessage: String? = null,
 )
 
 /**
@@ -132,6 +146,10 @@ class PanoramaSession @Inject constructor(
     private var sessionJob: Job? = null
     private val controller = VirtualCameraController()   // guarded by synchronized(controller)
     private val estimator = ActionFocusEstimator()
+    /** Same AI, working in court coordinates (camera in a corner / behind a goal). */
+    private val courtEstimator = ActionFocusEstimator()
+    @Volatile private var courtCal: CourtCalibration? = null
+    private var previewCal: CourtCalibration? = null
     private val motion = MotionActivityAnalyzer()
     private val courtModel = CourtModel()
     private val blobs = MotionBlobDetector()
@@ -156,7 +174,13 @@ class PanoramaSession @Inject constructor(
             val rig = settings.getRig()
             val params = rig.applyTo(base)
             val tuning = settings.getTuning()
-            _state.update { it.copy(enabledSetting = enabled, autoFollow = auto, params = params, tuning = tuning, rig = rig) }
+            courtCal = settings.getCourtCalibration()
+            val placement = settings.getPlacement()
+            _state.update {
+                it.copy(enabledSetting = enabled, autoFollow = auto, params = params, tuning = tuning, rig = rig,
+                    placement = placement, courtCalibrated = courtCal != null)
+            }
+            refreshOutline()
             applyTuning(tuning)
         }
     }
@@ -188,6 +212,7 @@ class PanoramaSession @Inject constructor(
             controller.allowedRange = PanoramaGeometry.coverageWithoutRemote(params)
         }
         estimator.reset()
+        courtEstimator.reset()
         motion.reset()
         courtModel.reset()
         blobs.reset()
@@ -311,12 +336,119 @@ class PanoramaSession @Inject constructor(
         if (persist) scope.launch { settings.saveTuning(tuning) }
     }
 
+    /** Court-space AI on: camera not on the side line, and the court corners are marked. */
+    private fun courtMode(): Boolean = courtCal != null && _state.value.placement != CameraPlacement.SIDE_CENTRE
+
     private fun applyTuning(t: FollowTuning) {
-        synchronized(controller) { controller.config = t.controllerConfig() }
+        synchronized(controller) { controller.config = placementConfig(t.controllerConfig()) }
+        courtEstimator.config = CourtFraming.estimatorConfig(t.estimatorConfig())
         // The estimator must know the widest frame the compositor can really show, or its
         // "keep the goal in view" maths would assume a wider picture than viewers get.
         val maxCrop = PanoramaGeometry.fitRect(0.5f, 0.5f, 1f, _state.value.params, 16f / 9f).widthFraction
         estimator.config = t.estimatorConfig().copy(maxWidth = maxCrop)
+    }
+
+    /**
+     * Virtual-camera tweaks per camera position (court mode only). From a corner or
+     * behind a goal the play moves towards / away from the camera, so the crop must zoom
+     * a lot more (far end tiny, near end big) and tilt with the play.
+     */
+    private fun placementConfig(c: VirtualCameraController.Config): VirtualCameraController.Config {
+        if (!courtMode()) return c
+        return when (_state.value.placement) {
+            CameraPlacement.SIDE_CENTRE -> c
+            CameraPlacement.SIDE_OFFSET -> c.copy(minWidth = 0.15f, maxZoomSpeed = c.maxZoomSpeed * 1.5f, zoomDeadZone = 0.18f)
+            CameraPlacement.CORNER -> c.copy(
+                minWidth = 0.1f, maxZoomSpeed = c.maxZoomSpeed * 2.5f, zoomDeadZone = 0.12f,
+                tiltDeadZone = 0.04f, maxTiltSpeed = 0.15f, tiltSmoothTimeSec = 0.9f,
+            )
+            CameraPlacement.BEHIND_GOAL -> c.copy(
+                minWidth = 0.1f, maxZoomSpeed = c.maxZoomSpeed * 3.5f, zoomDeadZone = 0.12f,
+                tiltDeadZone = 0.03f, maxTiltSpeed = 0.25f, tiltSmoothTimeSec = 0.7f,
+            )
+        }
+    }
+
+    // ── camera position + court corners ───────────────────────────────────
+
+    fun setPlacement(p: CameraPlacement) {
+        _state.update {
+            it.copy(
+                placement = p,
+                courtMessage = if (p != CameraPlacement.SIDE_CENTRE && courtCal == null)
+                    "Mark the court corners on the mini-map so the AI knows where the court is." else null,
+            )
+        }
+        applyTuning(_state.value.tuning)
+        refreshOutline()
+        scope.launch { settings.setPlacement(p) }
+    }
+
+    /** Starts tapping court points on the mini-map. */
+    fun startMarking(secondAtCentre: Boolean) {
+        if (!_state.value.active) {
+            _state.update { it.copy(courtMessage = "Start the stream first — the corners are marked on the live mini-map.") }
+            return
+        }
+        previewCal = null
+        _state.update { it.copy(marking = true, markPoints = emptyList(), markSecondAtCentre = secondAtCentre, courtMessage = null) }
+        refreshOutline()
+    }
+
+    /** A tap during marking: adds a point, or moves the nearest one once all four are placed. */
+    fun markPoint(pu: Float, pv: Float) {
+        val st = _state.value
+        if (!st.marking) return
+        val pts = st.markPoints.toMutableList()
+        if (pts.size < 4) pts += pu to pv
+        else {
+            val i = pts.indices.minByOrNull { (pts[it].first - pu).let { d -> d * d } + (pts[it].second - pv).let { d -> d * d } }!!
+            pts[i] = pu to pv
+        }
+        previewCal = if (pts.size == 4) CourtCalibration.fromPanoramaPoints(pts, st.params, st.markSecondAtCentre) else null
+        _state.update {
+            it.copy(
+                markPoints = pts,
+                courtMessage = when {
+                    pts.size == 4 && previewCal == null -> "Those four points don't make a court — tap near a point to move it."
+                    pts.size == 4 -> "Check the drawn court lines; tap near a point to move it, then Save."
+                    else -> null
+                },
+            )
+        }
+        refreshOutline()
+    }
+
+    fun saveMarking() {
+        val cal = previewCal ?: return
+        courtCal = cal
+        previewCal = null
+        courtEstimator.reset(); playTracker.reset()
+        _state.update { it.copy(marking = false, markPoints = emptyList(), courtCalibrated = true, courtMessage = "Court saved.") }
+        refreshOutline()
+        applyTuning(_state.value.tuning)
+        scope.launch { settings.saveCourtCalibration(cal) }
+    }
+
+    fun cancelMarking() {
+        previewCal = null
+        _state.update { it.copy(marking = false, markPoints = emptyList(), courtMessage = null) }
+        refreshOutline()
+    }
+
+    fun clearCourt() {
+        courtCal = null
+        _state.update { it.copy(courtCalibrated = false, courtMessage = null) }
+        refreshOutline()
+        applyTuning(_state.value.tuning)
+        scope.launch { settings.saveCourtCalibration(null) }
+    }
+
+    private fun refreshOutline() {
+        val st = _state.value
+        val cal = if (st.marking) previewCal else courtCal?.takeIf { st.placement != CameraPlacement.SIDE_CENTRE }
+        val outline = cal?.let { runCatching { CourtFraming.outline(it, st.params) }.getOrNull() }
+        _state.update { it.copy(courtOutline = outline) }
     }
 
     /** Start/stop saving AI debug data (panorama snapshots + log) for offline tuning. */
@@ -357,6 +489,7 @@ class PanoramaSession @Inject constructor(
         }
         applyTuning(_state.value.tuning)
         compositor.updatePanoramaParams(effective)
+        refreshOutline()
         if (_state.value.remoteState != RemoteCameraState.CONNECTED) {
             synchronized(controller) { controller.allowedRange = PanoramaGeometry.coverageWithoutRemote(effective) }
         }
@@ -448,18 +581,32 @@ class PanoramaSession @Inject constructor(
             courtModel.update(frame)
             val m = motion.analyze(frame)
             // With an AI model: its people (feet on the court) and ball. Without: moving blobs on the court.
+            val cal = courtCal
+            val inCourtMode = cal != null && _state.value.placement != CameraPlacement.SIDE_CENTRE
             val dets = if (detectorAvailable) {
                 detector.detect(frame).filter {
-                    it.kind == DetectionKind.BALL || courtModel.isOnCourt(it.centerX, it.centerY + it.height / 2f)
+                    // In court mode the calibration decides what's on the court (CourtFraming.toCourtFrame).
+                    inCourtMode || it.kind == DetectionKind.BALL || courtModel.isOnCourt(it.centerX, it.centerY + it.height / 2f)
                 }
             } else {
                 blobs.detect(frame, courtModel)
             }
-            val court = courtModel.extents()
+            val court = if (inCourtMode) CourtFraming.COURT else courtModel.extents()
             // Teams by jersey colour → direction of play (from line-ups) → estimated possession.
             val tagged = teams.classify(frame, dets, courtModel.floorColour)
-            val play = playTracker.update(tagged, court, frame.timestampMs)
-            val target = estimator.estimate(tagged, m, frame.timestampMs, court, play)
+            val play: PlayContext?
+            val target: FocusTarget?
+            if (inCourtMode) {
+                // Corner / behind a goal: decide in court coordinates, frame back in the picture.
+                val params = _state.value.params
+                val courtDets = CourtFraming.toCourtFrame(tagged, cal!!, params)
+                play = playTracker.update(courtDets, CourtFraming.COURT, frame.timestampMs)
+                target = courtEstimator.estimate(courtDets, null, frame.timestampMs, CourtFraming.COURT, play)
+                    ?.let { CourtFraming.toPanoramaTarget(it, cal, params) }
+            } else {
+                play = playTracker.update(tagged, court, frame.timestampMs)
+                target = estimator.estimate(tagged, m, frame.timestampMs, court, play)
+            }
             latestTarget = target
             val rec = recorder
             rec?.record(frame, target, lastRect, tagged, court)

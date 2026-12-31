@@ -1,6 +1,7 @@
 package com.example.salibandystreamingapp.presentation.panorama
 
 import androidx.lifecycle.ViewModel
+import com.example.salibandystreamingapp.domain.panorama.CameraPlacement
 import com.example.salibandystreamingapp.domain.panorama.CameraRig
 import com.example.salibandystreamingapp.domain.panorama.FollowTuning
 import com.example.salibandystreamingapp.domain.panorama.PanoramaParams
@@ -25,6 +26,16 @@ class PanoramaViewModel @Inject constructor(
     fun previewRig(rig: CameraRig) = session.setRig(rig, persist = false)
     fun commitRig() = session.setRig(session.state.value.rig, persist = true)
     fun setRig(rig: CameraRig) = session.setRig(rig, persist = true)
+    fun setPlacement(p: CameraPlacement) = session.setPlacement(p)
+    fun startMarking(secondAtCentre: Boolean) = session.startMarking(secondAtCentre)
+    fun cancelMarking() = session.cancelMarking()
+    fun saveMarking() = session.saveMarking()
+    fun clearCourt() = session.clearCourt()
+
+    /** Mini-map tap: places a court point while marking, otherwise aims the camera there. */
+    fun miniMapTap(pu: Float, pv: Float) {
+        if (session.state.value.marking) session.markPoint(pu, pv) else session.aimAt(pu)
+    }
 
     /** Turns the other phone's picture a further 90° clockwise (0 → 90 → 180 → 270 → 0). Applies live and is saved. */
     fun rotateRemote90() {

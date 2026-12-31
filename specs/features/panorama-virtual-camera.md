@@ -262,3 +262,28 @@ The operator picks the cameras in the PANO panel ("Cameras"):
 - Known limits: WiFi live view is low resolution with ~0.5–1 s delay, which makes the seam
   jitter in "action cam + phone over WiFi"; some cameras only speak their app's private
   protocol (then use HDMI). HDMI needs a UVC capture adapter and a phone with USB OTG.
+
+## Camera position + court calibration (added 2026-12-31)
+
+- Default: camera at the side of the court (`CameraPlacement.SIDE_CENTRE`) — behaviour unchanged.
+- Behind a separate switch in the PANO panel: side off-centre, corner, behind a goal.
+  These use **court mode** once the court is marked:
+  - The operator taps 4 points on the live mini-map: the two corners of one end, then the
+    two corners of the other end — or, behind a goal where the near corners are out of the
+    picture, the two ends of the centre line ("Far end + centre line"). A reversed second
+    pair is fixed automatically; the court lines are drawn for checking; tap near a point to
+    move it; Save.
+  - `CourtCalibration`: projective map between court metres (40×20) and world directions
+    (all rig cameras share one optical centre). Stored as directions, so it survives seam
+    recalibration.
+  - `CourtFraming`: detections → court frame (feet; off-court dropped) → the same
+    `ActionFocusEstimator` / `PlayDirectionTracker` with exact court ends → the target strip
+    (court length fraction, full width, + standing-player height) is projected back to a
+    panorama crop: far play = tight crop, near play = wide crop.
+  - Controller per position: corner/behind goal allow a much tighter crop (min 0.1), zoom
+    2.5–3.5× faster and tilt with the play.
+- Verified in simulation (fisheye 150°, camera 4 m up): calibration error 0.2–0.7 m median
+  with ~4 px tap noise (1–2 m from far end + centre line); core players incl. heads inside
+  the crop 99.9–100 % behind a goal and in a corner.
+- Known limit: the virtual camera keeps the camera's own horizon. A strongly tilted
+  camera panned far to the side shows slightly slanted verticals.

@@ -8,7 +8,9 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.example.salibandystreamingapp.domain.panorama.ActionCamLink
+import com.example.salibandystreamingapp.domain.panorama.CameraPlacement
 import com.example.salibandystreamingapp.domain.panorama.CameraRig
+import com.example.salibandystreamingapp.domain.panorama.CourtCalibration
 import com.example.salibandystreamingapp.domain.panorama.CameraSetup
 import com.example.salibandystreamingapp.domain.panorama.FollowTuning
 import com.example.salibandystreamingapp.domain.panorama.PanoramaParams
@@ -44,6 +46,8 @@ class PanoramaSettingsStore @Inject constructor(
         val RIG_URL        = stringPreferencesKey("pano_rig_action_url")
         val RIG_ACTION_FOV = floatPreferencesKey("pano_rig_action_hfov")
         val RIG_FISHEYE    = booleanPreferencesKey("pano_rig_action_fisheye")
+        val PLACEMENT      = stringPreferencesKey("pano_camera_placement")
+        val COURT_CAL      = stringPreferencesKey("pano_court_calibration")
     }
 
     suspend fun isEnabled(): Boolean = dataStore.data.first()[Keys.ENABLED] ?: false
@@ -118,6 +122,20 @@ class PanoramaSettingsStore @Inject constructor(
             it[Keys.RIG_ACTION_FOV] = rig.actionCamHfovDeg
             it[Keys.RIG_FISHEYE] = rig.actionCamFisheye
         }
+    }
+
+    /** Where the camera stands (side of the court by default). */
+    suspend fun getPlacement(): CameraPlacement =
+        dataStore.data.first()[Keys.PLACEMENT]?.let { runCatching { CameraPlacement.valueOf(it) }.getOrNull() }
+            ?: CameraPlacement.SIDE_CENTRE
+
+    suspend fun setPlacement(p: CameraPlacement) { dataStore.edit { it[Keys.PLACEMENT] = p.name } }
+
+    /** Court corners tapped by the operator, or null. */
+    suspend fun getCourtCalibration(): CourtCalibration? = CourtCalibration.parse(dataStore.data.first()[Keys.COURT_CAL])
+
+    suspend fun saveCourtCalibration(cal: CourtCalibration?) {
+        dataStore.edit { if (cal == null) it.remove(Keys.COURT_CAL) else it[Keys.COURT_CAL] = cal.serialize() }
     }
 
     suspend fun getLastMainPhoneHost(): String = dataStore.data.first()[Keys.LAST_HOST] ?: ""

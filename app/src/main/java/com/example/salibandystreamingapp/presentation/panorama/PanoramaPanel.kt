@@ -41,6 +41,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -52,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.example.salibandystreamingapp.domain.panorama.ActionCamLink
+import com.example.salibandystreamingapp.domain.panorama.CameraPlacement
 import com.example.salibandystreamingapp.domain.panorama.CameraRig
 import com.example.salibandystreamingapp.domain.panorama.CameraSetup
 import com.example.salibandystreamingapp.domain.panorama.DetectionKind
@@ -134,6 +136,7 @@ fun PanoramaPanel(
             }
 
             CameraSetupSection(st, viewModel)
+            CameraPositionSection(st, viewModel)
 
             if (st.enabledSetting && st.params.remoteEnabled) {
                 Button(onClick = viewModel::rotateRemote90) {
@@ -186,7 +189,7 @@ fun PanoramaPanel(
                         color = Color(0xFFFFC107), fontSize = 11.sp)
                 }
 
-                MiniMap(st, onTap = viewModel::aimAt)
+                MiniMap(st, onTap = viewModel::miniMapTap)
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Auto-follow", color = text, fontSize = 12.sp, modifier = Modifier.weight(1f))
@@ -256,8 +259,72 @@ private fun TeamStatus(st: PanoramaUiState) {
     }
 }
 
+/**
+ * Camera position: side of the court by default; corner / behind a goal behind a
+ * separate switch. Those need the court corners marked on the mini-map.
+ */
 @Composable
-private fun MiniMap(st: PanoramaUiState, onTap: (Float) -> Unit) {
+private fun CameraPositionSection(st: PanoramaUiState, vm: PanoramaViewModel) {
+    val text = Color.White
+    var showOther by remember { mutableStateOf(st.placement != CameraPlacement.SIDE_CENTRE) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Camera not at the side of the court (corner / behind a goal)", color = text, fontSize = 11.sp,
+            modifier = Modifier.weight(1f))
+        Switch(checked = showOther, onCheckedChange = {
+            showOther = it
+            vm.setPlacement(if (it) CameraPlacement.CORNER else CameraPlacement.SIDE_CENTRE)
+        })
+    }
+    if (!showOther) return
+
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        FilterChip(selected = st.placement == CameraPlacement.SIDE_OFFSET, onClick = { vm.setPlacement(CameraPlacement.SIDE_OFFSET) },
+            label = { Text("Side, off-centre", fontSize = 11.sp) })
+        FilterChip(selected = st.placement == CameraPlacement.CORNER, onClick = { vm.setPlacement(CameraPlacement.CORNER) },
+            label = { Text("Corner", fontSize = 11.sp) })
+        FilterChip(selected = st.placement == CameraPlacement.BEHIND_GOAL, onClick = { vm.setPlacement(CameraPlacement.BEHIND_GOAL) },
+            label = { Text("Behind goal", fontSize = 11.sp) })
+    }
+    Text(
+        when (st.placement) {
+            CameraPlacement.SIDE_OFFSET -> "Side of the court but away from the centre line: aim at the court centre."
+            CameraPlacement.CORNER -> "Mount high (2–3 m or more) and aim at the court centre. The far corner is ~45 m away — 4K helps a lot."
+            CameraPlacement.BEHIND_GOAL -> "Mount as high as you can (3 m+) behind the end board, tilted down so the near goal and the far end both show. The far end is blurrier — 4K helps."
+            CameraPlacement.SIDE_CENTRE -> ""
+        },
+        color = text.copy(alpha = 0.75f), fontSize = 11.sp,
+    )
+
+    if (st.marking) {
+        Text(
+            "Tap on the mini-map: 1–2 = the two corners of one end, 3–4 = " +
+                (if (st.markSecondAtCentre) "the two ends of the centre line." else "the two corners of the other end.") +
+                "  (${st.markPoints.size}/4)",
+            color = Color(0xFF80DEEA), fontSize = 11.sp,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Button(onClick = vm::saveMarking, enabled = st.markPoints.size == 4 && st.courtOutline != null) {
+                Text("Save court", fontSize = 11.sp)
+            }
+            Button(onClick = vm::cancelMarking) { Text("Cancel", fontSize = 11.sp) }
+        }
+    } else {
+        Text(
+            if (st.courtCalibrated) "Court marked — the AI follows play in court coordinates."
+            else "Court not marked yet: until then the AI assumes a side view.",
+            color = if (st.courtCalibrated) text else Color(0xFFFFC107), fontSize = 11.sp,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Button(onClick = { vm.startMarking(false) }) { Text("Mark 4 corners", fontSize = 11.sp) }
+            Button(onClick = { vm.startMarking(true) }) { Text("Far end + centre line", fontSize = 11.sp) }
+        }
+        if (st.courtCalibrated) Button(onClick = vm::clearCourt) { Text("Clear court", fontSize = 11.sp) }
+    }
+    st.courtMessage?.let { Text(it, color = text.copy(alpha = 0.85f), fontSize = 11.sp) }
+}
+
+@Composable
+private fun MiniMap(st: PanoramaUiState, onTap: (Float, Float) -> Unit) {
     val bmp = st.miniMap
     val aspect = if (bmp != null && bmp.height > 0) bmp.width.toFloat() / bmp.height else 3.5f
     Box(
@@ -266,7 +333,9 @@ private fun MiniMap(st: PanoramaUiState, onTap: (Float) -> Unit) {
             .aspectRatio(aspect)
             .background(Color.DarkGray)
             .pointerInput(Unit) {
-                detectTapGestures { offset -> onTap((offset.x / size.width).coerceIn(0f, 1f)) }
+                detectTapGestures { offset ->
+                    onTap((offset.x / size.width).coerceIn(0f, 1f), (offset.y / size.height).coerceIn(0f, 1f))
+                }
             },
     ) {
         if (bmp != null) {
@@ -281,6 +350,19 @@ private fun MiniMap(st: PanoramaUiState, onTap: (Float) -> Unit) {
                 size = Size(r.widthFraction * size.width, r.heightFraction * size.height),
                 style = Stroke(width = 2.dp.toPx()),
             )
+            // Court lines from the marked corners (yellow) and the points being marked (cyan).
+            st.courtOutline?.forEach { line ->
+                val path = Path()
+                line.forEachIndexed { i, q ->
+                    val o = Offset(q[0] * size.width, q[1] * size.height)
+                    if (i == 0) path.moveTo(o.x, o.y) else path.lineTo(o.x, o.y)
+                }
+                drawPath(path, Color(0xFFFFEB3B), style = Stroke(width = 1.5.dp.toPx()))
+            }
+            st.markPoints.forEach { (u, v) ->
+                drawCircle(Color(0xFF00E5FF), radius = 5.dp.toPx(), center = Offset(u * size.width, v * size.height),
+                    style = Stroke(width = 2.dp.toPx()))
+            }
             for (d in st.detections) {
                 drawCircle(
                     color = if (d.kind == DetectionKind.BALL) Color(0xFFFF9800) else Color.White,
