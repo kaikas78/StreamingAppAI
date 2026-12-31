@@ -1,6 +1,7 @@
 package com.example.salibandystreamingapp.presentation.panorama
 
 import androidx.lifecycle.ViewModel
+import com.example.salibandystreamingapp.domain.panorama.CameraRig
 import com.example.salibandystreamingapp.domain.panorama.FollowTuning
 import com.example.salibandystreamingapp.domain.panorama.PanoramaParams
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -21,6 +22,9 @@ class PanoramaViewModel @Inject constructor(
     fun commitParams() = session.updateParams(session.state.value.params, persist = true)
     fun autoAlign() = session.autoAlign()
     fun setRecordingAi(on: Boolean) = session.setRecordingAi(on)
+    fun previewRig(rig: CameraRig) = session.setRig(rig, persist = false)
+    fun commitRig() = session.setRig(session.state.value.rig, persist = true)
+    fun setRig(rig: CameraRig) = session.setRig(rig, persist = true)
 
     /** Turns the other phone's picture a further 90° clockwise (0 → 90 → 180 → 270 → 0). Applies live and is saved. */
     fun rotateRemote90() {

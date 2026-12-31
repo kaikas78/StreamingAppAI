@@ -233,3 +233,32 @@ automatically when it comes back.
 - **Tier 2:** overlay compositor: `OpenGlOverlayAdapter.kt` KDoc; camera: `Camera2Adapter.kt` KDoc
 - **Tier 3:** `specs/features/goal-replay-start-delay.md` (replay pipeline that panorama must not disturb)
 - **Patterns:** ports and adapters (`domain/port/outbound`), GL-thread confinement in `OpenGlOverlayAdapter`
+
+## Camera setups: action camera (added 2026-12-31)
+
+The operator picks the cameras in the PANO panel ("Cameras"):
+
+| Setup | Link | Main slot (camera pipeline) | Remote slot (decoder) |
+|---|---|---|---|
+| 2 phones | – | this phone's camera | camera phone (TCP) |
+| Action cam | HDMI | USB camera = HDMI→USB-C capture adapter (UVC) | – |
+| Action cam | WiFi | – (phone camera only drives rendering) | action cam live view |
+| Action cam + phone | HDMI | USB capture adapter | camera phone (TCP) |
+| Action cam + phone | WiFi | this phone's camera | action cam live view |
+
+- `CameraRig` (domain) maps the choice onto the slots and onto `PanoramaParams`
+  (`mainLens/remoteLens`, `remoteHfovDeg`, `mainEnabled/remoteEnabled`). The saved
+  calibration keeps the phone FOV in `hfovDeg`; the action camera FOV lives in the rig.
+- Lenses: `RECTILINEAR` (phones; action camera with its distortion correction on) or
+  `FISHEYE` (equidistant, r = angle / half-FOV). Default action camera FOV 150° across the
+  width (a "170°" camera is usually 170° diagonal).
+- Panorama span = union of the enabled cameras; height = the smallest camera's.
+  `PanoramaGeometry.safeArea` keeps crops off uncovered corners (fisheye: numeric).
+- Seam auto-alignment works for any lens pair (verified on synthetic fisheye + phone views).
+- WiFi: `WifiActionCameraReceiver` binds sockets to the camera's WiFi network (no internet
+  there; mobile data stays default for the stream). Blank URL = auto-detect at the WiFi
+  gateway: Novatek wake-up (`cmd=3001&par=1`, `cmd=2015&par=1`), then RTSP candidates
+  (xxx.mov, /, /livestream/12, …, RTP over TCP via Media3) and MJPEG (:8192, :8080).
+- Known limits: WiFi live view is low resolution with ~0.5–1 s delay, which makes the seam
+  jitter in "action cam + phone over WiFi"; some cameras only speak their app's private
+  protocol (then use HDMI). HDMI needs a UVC capture adapter and a phone with USB OTG.

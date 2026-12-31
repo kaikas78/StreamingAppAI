@@ -488,7 +488,8 @@ class StreamingViewModel @Inject constructor(
             // external/USB) before the first open — setCameraSource() only
             // takes effect on the next startPreview() call, so this must run
             // before it, not after.
-            val source = configurationPort.getCameraSource()
+            // Panorama with the action camera over HDMI needs the USB (capture adapter) camera.
+            val source = panoramaSession?.requiredCameraSource() ?: configurationPort.getCameraSource()
             videoCapturePort.setCameraSource(source)
             // Initialise max zoom from camera hardware on first open.
             val maxZoom = videoCapturePort.getMaxZoomRatio()
@@ -986,6 +987,9 @@ class StreamingViewModel @Inject constructor(
                             // surface directly.  The compositor renders every camera frame
                             // (plus overlays) into the EGLSurface backed by the encoder.
                             val overlayCameraSurface = overlayRendererPort.getCameraInputSurface()
+                            // Panorama setup chosen after the preview opened may need the USB
+                            // (HDMI capture) camera — applies on the startPreview() below.
+                            panoramaSession?.requiredCameraSource()?.let { videoCapturePort.setCameraSource(it) }
                             videoCapturePort.stopPreview()
                             videoCapturePort.startPreview(listOf(preview, overlayCameraSurface))
                             // Re-sync: rotationDegrees above was read before this

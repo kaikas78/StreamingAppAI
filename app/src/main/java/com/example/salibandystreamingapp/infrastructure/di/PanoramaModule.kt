@@ -1,6 +1,8 @@
 package com.example.salibandystreamingapp.infrastructure.di
 
+import com.example.salibandystreamingapp.domain.port.outbound.ActionCameraReceiverPort
 import com.example.salibandystreamingapp.domain.port.outbound.ObjectDetectorPort
+import com.example.salibandystreamingapp.infrastructure.actioncam.WifiActionCameraReceiver
 import com.example.salibandystreamingapp.domain.port.outbound.PanoramaCompositorPort
 import com.example.salibandystreamingapp.domain.port.outbound.RemoteCameraReceiverPort
 import com.example.salibandystreamingapp.domain.port.outbound.RemoteCameraSenderPort
@@ -28,6 +30,9 @@ abstract class PanoramaModule {
 
     @Binds @Singleton
     abstract fun bindRemoteCameraSenderPort(impl: TcpRemoteCameraSender): RemoteCameraSenderPort
+
+    @Binds @Singleton
+    abstract fun bindActionCameraReceiverPort(impl: WifiActionCameraReceiver): ActionCameraReceiverPort
 
     @Binds @Singleton
     abstract fun bindObjectDetectorPort(impl: LiteRtYoloDetector): ObjectDetectorPort

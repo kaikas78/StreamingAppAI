@@ -31,6 +31,7 @@ uvcAndroid = "1.0.13"
 exifinterface = "1.4.2"
 # On-device AI (panorama auto-follow). 1.4.x = classic org.tensorflow.lite.Interpreter API.
 litert = "1.4.2"
+media3 = "1.6.1"
 
 [libraries]
 # AndroidX Core
@@ -94,6 +95,8 @@ androidx-exifinterface = { group = "androidx.exifinterface", name = "exifinterfa
 
 # On-device inference (LiteRT, formerly TensorFlow Lite) — LiteRtYoloDetector
 litert = { group = "com.google.ai.edge.litert", name = "litert", version.ref = "litert" }
+media3-exoplayer = { group = "androidx.media3", name = "media3-exoplayer", version.ref = "media3" }
+media3-exoplayer-rtsp = { group = "androidx.media3", name = "media3-exoplayer-rtsp", version.ref = "media3" }
 
 # Testing
 junit = { group = "junit", name = "junit", version = "4.13.2" }

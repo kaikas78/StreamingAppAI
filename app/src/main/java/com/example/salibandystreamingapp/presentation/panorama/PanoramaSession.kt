@@ -3,7 +3,9 @@ package com.example.salibandystreamingapp.presentation.panorama
 import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
+import com.example.salibandystreamingapp.domain.model.CameraSource
 import com.example.salibandystreamingapp.domain.panorama.ActionFocusEstimator
+import com.example.salibandystreamingapp.domain.panorama.CameraRig
 import com.example.salibandystreamingapp.domain.panorama.CourtModel
 import com.example.salibandystreamingapp.domain.panorama.DetectionKind
 import com.example.salibandystreamingapp.domain.panorama.MotionBlobDetector
@@ -24,6 +26,7 @@ import com.example.salibandystreamingapp.domain.panorama.SeamCalibrator
 import com.example.salibandystreamingapp.domain.panorama.VideoLinkProtocol
 import com.example.salibandystreamingapp.domain.panorama.VirtualCameraController
 import com.example.salibandystreamingapp.domain.panorama.VirtualCameraRect
+import com.example.salibandystreamingapp.domain.port.outbound.ActionCameraReceiverPort
 import com.example.salibandystreamingapp.domain.port.outbound.ObjectDetectorPort
 import com.example.salibandystreamingapp.domain.port.outbound.PanoramaCompositorPort
 import com.example.salibandystreamingapp.domain.port.outbound.RemoteCameraReceiverPort
@@ -38,7 +41,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
@@ -85,6 +90,13 @@ data class PanoramaUiState(
     val teamColours: Pair<Int, Int>? = null,
     /** Direction of play and estimated possession, once a line-up has been seen. */
     val play: PlayContext? = null,
+    /** Which cameras build the panorama (saved choice; slot changes apply at the next stream start). */
+    val rig: CameraRig = CameraRig(),
+    /** The rig the running stream was started with. */
+    val activeRig: CameraRig? = null,
+    /** Action camera over WiFi: stream URL in use and a short status line. */
+    val actionCamUrl: String? = null,
+    val actionCamStatus: String? = null,
 )
 
 /**
@@ -107,6 +119,7 @@ data class PanoramaUiState(
 class PanoramaSession @Inject constructor(
     private val compositor: PanoramaCompositorPort,
     private val receiver: RemoteCameraReceiverPort,
+    private val actionCam: ActionCameraReceiverPort,
     private val detector: ObjectDetectorPort,
     private val settings: PanoramaSettingsStore,
     private val fovEstimator: CameraFovEstimator,
@@ -125,6 +138,8 @@ class PanoramaSession @Inject constructor(
     private val teams = TeamColourClassifier()
     private val playTracker = PlayDirectionTracker()
     private var lastHdMs = 0L
+    /** Saved calibration + phone FOV; the effective params are rig.applyTo(base). */
+    @Volatile private var base = PanoramaParams()
     @Volatile private var recorder: AiDebugRecorder? = null
     @Volatile private var lastRect = VirtualCameraRect.FULL
     @Volatile private var latestTarget: FocusTarget? = null
@@ -137,10 +152,12 @@ class PanoramaSession @Inject constructor(
         scope.launch {
             val enabled = settings.isEnabled()
             val auto = settings.isAutoFollow()
-            val params = settings.getParams(fovEstimator.backCameraHfovDeg())
+            base = settings.getParams(fovEstimator.backCameraHfovDeg())
+            val rig = settings.getRig()
+            val params = rig.applyTo(base)
             val tuning = settings.getTuning()
+            _state.update { it.copy(enabledSetting = enabled, autoFollow = auto, params = params, tuning = tuning, rig = rig) }
             applyTuning(tuning)
-            _state.update { it.copy(enabledSetting = enabled, autoFollow = auto, params = params, tuning = tuning) }
         }
     }
 
@@ -151,17 +168,24 @@ class PanoramaSession @Inject constructor(
     suspend fun startIfEnabled(): Boolean {
         if (!settings.isEnabled()) return false
         stop()
-        val params = settings.getParams(fovEstimator.backCameraHfovDeg())
+        base = settings.getParams(fovEstimator.backCameraHfovDeg())
+        val rig = settings.getRig()
+        val params = rig.applyTo(base)
         val surface = withContext(Dispatchers.IO) { compositor.enablePanorama(params, 1920, 1080) }
         if (surface == null) {
             Log.w(TAG, "Compositor could not enter panorama mode — streaming single camera")
             return false
         }
-        receiver.start(VideoLinkProtocol.DEFAULT_PORT, surface)
+        when (rig.remoteSlot) {
+            CameraRig.RemoteSlot.CAMERA_PHONE -> receiver.start(VideoLinkProtocol.DEFAULT_PORT, surface)
+            CameraRig.RemoteSlot.ACTION_CAM_WIFI -> actionCam.start(rig.actionCamUrl, surface)
+            CameraRig.RemoteSlot.NONE -> compositor.setRemoteFeedActive(false)
+        }
+        _state.update { it.copy(params = params, rig = rig, activeRig = rig) }
         applyTuning(settings.getTuning())
         synchronized(controller) {
             controller.reset(0.5f, 0.9f)
-            controller.allowedRange = PanoramaGeometry.mainCoverage(params)
+            controller.allowedRange = PanoramaGeometry.coverageWithoutRemote(params)
         }
         estimator.reset()
         motion.reset()
@@ -187,14 +211,25 @@ class PanoramaSession @Inject constructor(
             )
         }
 
-        receiver.state.onEach { st ->
+        val remoteState = when (rig.remoteSlot) {
+            CameraRig.RemoteSlot.CAMERA_PHONE -> receiver.state
+            CameraRig.RemoteSlot.ACTION_CAM_WIFI -> actionCam.state
+            CameraRig.RemoteSlot.NONE -> flowOf(RemoteCameraState.IDLE)
+        }
+        remoteState.onEach { st ->
             val connected = st == RemoteCameraState.CONNECTED
-            compositor.setRemoteFeedActive(connected)
+            if (rig.remoteSlot != CameraRig.RemoteSlot.NONE) compositor.setRemoteFeedActive(connected)
             synchronized(controller) {
-                controller.allowedRange = if (connected) 0f..1f else PanoramaGeometry.mainCoverage(_state.value.params)
+                controller.allowedRange =
+                    if (connected) 0f..1f else PanoramaGeometry.coverageWithoutRemote(_state.value.params)
             }
             _state.update { it.copy(remoteState = st, localAddresses = receiver.localAddresses()) }
         }.launchIn(s)
+        if (rig.remoteSlot == CameraRig.RemoteSlot.ACTION_CAM_WIFI) {
+            combine(actionCam.activeUrl, actionCam.status) { u, m -> u to m }
+                .onEach { (u, m) -> _state.update { it.copy(actionCamUrl = u, actionCamStatus = m) } }
+                .launchIn(s)
+        }
 
         // Remote rotation is an operator setting (PANO panel → "Rotate other phone"),
         // not taken from the camera phone's META: its encoded frames are already
@@ -240,13 +275,15 @@ class PanoramaSession @Inject constructor(
         sessionJob?.cancel()
         sessionJob = null
         receiver.stop()
+        actionCam.stop()
         compositor.disablePanorama()
         latestTarget = null
         recorder?.close()
         recorder = null
         _state.update {
             it.copy(active = false, remoteState = RemoteCameraState.IDLE, miniMap = null,
-                detections = emptyList(), focusSource = null)
+                detections = emptyList(), focusSource = null, activeRig = null,
+                actionCamUrl = null, actionCamStatus = null)
         }
     }
 
@@ -301,15 +338,63 @@ class PanoramaSession @Inject constructor(
         _state.update { it.copy(recordingPath = dir.absolutePath) }
     }
 
+    /**
+     * Edits on the effective parameters (sliders, auto-align). Split back into the saved
+     * calibration and the rig's action-camera FOV, see [CameraRig.split].
+     */
     fun updateParams(params: PanoramaParams, persist: Boolean) {
-        _state.update { it.copy(params = params) }
-        applyTuning(_state.value.tuning)
-        compositor.updatePanoramaParams(params)
-        if (_state.value.remoteState != RemoteCameraState.CONNECTED) {
-            synchronized(controller) { controller.allowedRange = PanoramaGeometry.mainCoverage(params) }
+        val st0 = _state.value
+        val rig0 = st0.activeRig ?: st0.rig
+        val (newBase, newRig) = rig0.split(params, base)
+        base = newBase
+        val effective = newRig.applyTo(newBase)
+        _state.update {
+            it.copy(
+                params = effective,
+                rig = if (it.activeRig == null || it.rig == it.activeRig) newRig else it.rig,
+                activeRig = it.activeRig?.let { newRig },
+            )
         }
-        if (persist) scope.launch { settings.saveParams(params) }
+        applyTuning(_state.value.tuning)
+        compositor.updatePanoramaParams(effective)
+        if (_state.value.remoteState != RemoteCameraState.CONNECTED) {
+            synchronized(controller) { controller.allowedRange = PanoramaGeometry.coverageWithoutRemote(effective) }
+        }
+        if (persist) scope.launch {
+            settings.saveParams(newBase)
+            if (_state.value.activeRig == null || _state.value.rig == newRig) settings.saveRig(newRig)
+        }
     }
+
+    /**
+     * Camera setup choice from the panel. Lens / FOV changes apply live when the running
+     * stream uses the same cameras; a different setup, link or URL applies at the next start.
+     */
+    fun setRig(rig: CameraRig, persist: Boolean) {
+        val st = _state.value
+        val running = st.activeRig
+        val sameSlots = running != null && running.setup == rig.setup && running.link == rig.link &&
+            running.actionCamUrl == rig.actionCamUrl
+        when {
+            running == null -> _state.update { it.copy(rig = rig, params = rig.applyTo(base)) }
+            sameSlots -> {
+                val effective = rig.applyTo(base)
+                _state.update { it.copy(rig = rig, activeRig = rig, params = effective) }
+                applyTuning(_state.value.tuning)
+                compositor.updatePanoramaParams(effective)
+            }
+            else -> _state.update { it.copy(rig = rig) }
+        }
+        if (persist) scope.launch { settings.saveRig(rig) }
+    }
+
+    /**
+     * The camera the stream must open: the USB camera (HDMI capture adapter) when the
+     * panorama is on and its setup takes the action camera over HDMI; otherwise null
+     * (the operator's normal camera choice applies).
+     */
+    suspend fun requiredCameraSource(): CameraSource? =
+        if (settings.isEnabled() && settings.getRig().needsUsbCamera) CameraSource.EXTERNAL else null
 
     /**
      * Seam auto-alignment: snapshot both cameras, search the calibration that makes
@@ -320,8 +405,12 @@ class PanoramaSession @Inject constructor(
     fun autoAlign() {
         val st = _state.value
         if (st.aligning) return
+        if (st.activeRig?.isSingleCamera == true) {
+            _state.update { it.copy(alignMessage = "Only one camera in this setup — nothing to align.") }
+            return
+        }
         if (!st.active || st.remoteState != RemoteCameraState.CONNECTED) {
-            _state.update { it.copy(alignMessage = "Start the stream and connect the camera phone first.") }
+            _state.update { it.copy(alignMessage = "Start the stream and connect the second camera first.") }
             return
         }
         _state.update { it.copy(aligning = true, alignMessage = "Aligning…") }
@@ -329,7 +418,7 @@ class PanoramaSession @Inject constructor(
             val message = try {
                 val frames = compositor.captureCameraFrames(640, 360)
                 if (frames == null) {
-                    "No picture from the camera phone yet — try again in a moment."
+                    "No picture from the second camera yet — try again in a moment."
                 } else {
                     val start = _state.value.params
                     val result = SeamCalibrator.calibrate(

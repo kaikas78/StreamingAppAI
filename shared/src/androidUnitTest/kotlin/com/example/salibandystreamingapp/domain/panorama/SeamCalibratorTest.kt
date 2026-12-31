@@ -27,13 +27,16 @@ class SeamCalibratorTest {
     private fun sq(x: Float) = x * x
 
     /** What a camera with [worldToCam] sees under the true calibration [p]. */
-    private fun render(p: PanoramaParams, worldToCam: FloatArray, gain: Float = 1f, w: Int = 320, h: Int = 180): GrayImage {
+    private fun render(
+        p: PanoramaParams, worldToCam: FloatArray, gain: Float = 1f, w: Int = 320, h: Int = 180,
+        lens: PanoramaGeometry.Lens = PanoramaGeometry.mainLens(p),
+    ): GrayImage {
         val camToWorld = PanoramaGeometry.transpose(worldToCam)
         val px = FloatArray(w * h)
         for (r in 0 until h) for (c in 0 until w) {
             val x = (c + 0.5f) / w * 2f - 1f
             val y = 1f - (r + 0.5f) / h * 2f
-            val d = PanoramaGeometry.cameraDirection(camToWorld, x, y, p)
+            val d = PanoramaGeometry.cameraDirection(camToWorld, x, y, p, lens)
             val (pu, pv) = PanoramaGeometry.directionToPanorama(d, p).let { it[0] to it[1] }
             px[r * w + c] = scene(pu, pv) * gain
         }
@@ -112,5 +115,19 @@ class SeamCalibratorTest {
             val back = PanoramaGeometry.directionToPanorama(PanoramaGeometry.direction(pu, pv, p), p)
             assertTrue(abs(back[0] - pu) < 1e-4f && abs(back[1] - pv) < 1e-4f)
         }
+    }
+
+    @Test
+    fun `aligns a fisheye action camera with a phone`() {
+        val t = PanoramaParams(hfovDeg = 150f, mainLens = LensType.FISHEYE, remoteHfovDeg = 70f,
+            yawSeparationDeg = 63f, mainIsLeft = true, remotePitchDeg = 3f, remoteRollDeg = -4f)
+        val m = render(t, PanoramaGeometry.mainWorldToCamera(t), lens = PanoramaGeometry.mainLens(t))
+        val rv = render(t, PanoramaGeometry.remoteWorldToCamera(t), lens = PanoramaGeometry.remoteLens(t))
+        val start = t.copy(yawSeparationDeg = 55f, remotePitchDeg = 0f, remoteRollDeg = 0f)
+        val r = SeamCalibrator.calibrate(m, rv, start, tryBothSides = false)
+        assertTrue(r.success, "score ${r.score}")
+        assertEquals(63f, r.params.yawSeparationDeg, 0.5f)
+        assertEquals(3f, r.params.remotePitchDeg, 0.5f)
+        assertEquals(-4f, r.params.remoteRollDeg, 1f)
     }
 }

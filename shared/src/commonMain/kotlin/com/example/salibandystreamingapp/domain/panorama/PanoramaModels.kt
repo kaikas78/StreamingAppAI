@@ -35,7 +35,25 @@ data class PanoramaParams(
     val featherFraction: Float = 0.06f,
     /** Brightness multiplier for the remote camera so both halves match (set by auto-align). */
     val remoteGain: Float = 1f,
+    /** Lens of the main slot (this phone's camera, or a USB/HDMI action camera). */
+    val mainLens: LensType = LensType.RECTILINEAR,
+    /** Lens of the remote slot (camera phone, or an action camera over WiFi). */
+    val remoteLens: LensType = LensType.RECTILINEAR,
+    /** Horizontal FOV of the remote slot in degrees; 0 = same as [hfovDeg]. */
+    val remoteHfovDeg: Float = 0f,
+    /** False when the setup has no camera in the main slot (WiFi action camera alone). */
+    val mainEnabled: Boolean = true,
+    /** False when the setup has no camera in the remote slot (action camera alone on USB/HDMI). */
+    val remoteEnabled: Boolean = true,
 )
+
+/**
+ * How a camera maps directions to pixels.
+ * - [RECTILINEAR]: phones (straight lines stay straight), pixel ∝ tan(angle).
+ * - [FISHEYE]: action cameras with a ~150–170° lens, equidistant model, pixel ∝ angle.
+ *   If the action camera's own "distortion correction" is turned on, use RECTILINEAR.
+ */
+enum class LensType { RECTILINEAR, FISHEYE }
 
 /**
  * The virtual camera: a crop window in panorama coordinates (0..1, origin top-left).

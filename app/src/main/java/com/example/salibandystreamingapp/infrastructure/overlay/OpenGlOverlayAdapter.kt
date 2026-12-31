@@ -170,6 +170,8 @@ class OpenGlOverlayAdapter @Inject constructor(
     private var pnCamMainLoc = -1; private var pnCamRemoteLoc = -1
     private var pnRectLoc = -1; private var pnPanoLoc = -1; private var pnHasRemoteLoc = -1
     private var pnRemoteGainLoc = -1
+    private var pnLensMainLoc     = -1
+    private var pnLensRemoteLoc   = -1
     // Single-camera "upright snapshot" program for seam auto-alignment.
     private var camProgram = 0
     private var camPosLoc = -1; private var camTexLoc = -1; private var camTexMatLoc = -1; private var camRotLoc = -1
@@ -844,6 +846,8 @@ class OpenGlOverlayAdapter @Inject constructor(
         pnPanoLoc         = GLES20.glGetUniformLocation(panoProgram, "uPano")
         pnHasRemoteLoc    = GLES20.glGetUniformLocation(panoProgram, "uHasRemote")
         pnRemoteGainLoc   = GLES20.glGetUniformLocation(panoProgram, "uRemoteGain")
+        pnLensMainLoc     = GLES20.glGetUniformLocation(panoProgram, "uLensMain")
+        pnLensRemoteLoc   = GLES20.glGetUniformLocation(panoProgram, "uLensRemote")
 
         camProgram = buildProgram(PANO_VERT, CAM_FRAG)
         camPosLoc    = GLES20.glGetAttribLocation (camProgram, "aPosition")
@@ -969,8 +973,11 @@ class OpenGlOverlayAdapter @Inject constructor(
         GLES20.glUniform4f(pnPanoLoc,
             PanoramaGeometry.panoramaHfovRad(p),
             PanoramaGeometry.tanHalfVfov(p),
-            PanoramaGeometry.tanHalfHfov(p),
+            PanoramaGeometry.thetaMinRad(p),
             p.featherFraction.coerceAtLeast(0.001f))
+        GLES20.glUniform4fv(pnLensMainLoc, 1,
+            PanoramaGeometry.mainLens(p).uniform(p.mainEnabled || !p.remoteEnabled), 0)
+        GLES20.glUniform4fv(pnLensRemoteLoc, 1, PanoramaGeometry.remoteLens(p).uniform(p.remoteEnabled), 0)
         GLES20.glUniform1f(pnHasRemoteLoc, if (remoteActive && remoteHasFrame) 1f else 0f)
         GLES20.glUniform1f(pnRemoteGainLoc, p.remoteGain)
 
@@ -1212,10 +1219,11 @@ class OpenGlOverlayAdapter @Inject constructor(
 
         // Panorama — fragment. MUST stay in sync with domain/panorama/PanoramaGeometry.kt:
         //  output pixel → virtual-camera rect (uRect) → panorama (pu,pv)
-        //  → cylindrical world direction → each camera's frame (uCam*) → rectilinear
-        //  projection → texture coords (rotation uRot*, then SurfaceTexture matrix uTexMat*),
+        //  → cylindrical world direction → each camera's frame (uCam*) → rectilinear or
+        //  fisheye projection (uLens*) → texture coords (rotation uRot*, then SurfaceTexture matrix uTexMat*),
         //  feather-blended where both cameras see the point.
-        // uPano = (panoramaHfovRad, tanHalfVfov, tanHalfHfov, seam band width)
+        // uPano = (panoramaHfovRad, tanHalfVfov, thetaMinRad, seam band width)
+        // uLens* = (fisheye?, tanHalf (rectilinear) or halfRad (fisheye), aspect, enabled)
         private const val PANO_FRAG = """
             #extension GL_OES_EGL_image_external : require
             #ifdef GL_FRAGMENT_PRECISION_HIGH
@@ -1236,14 +1244,30 @@ class OpenGlOverlayAdapter @Inject constructor(
             uniform vec4 uPano;
             uniform float uHasRemote;
             uniform float uRemoteGain;
+            uniform vec4 uLensMain;
+            uniform vec4 uLensRemote;
 
             // Returns (u, v) and sets ok = 1 when the camera sees direction d; ax = |x| (0 = centre, 1 = edge).
-            vec2 camUv(mat3 worldToCam, vec3 d, out float ok, out float ax) {
+            // PanoramaGeometry.projectInto: rectilinear x = tan/tanHalf, fisheye r = angle/halfAngle.
+            vec2 camUv(mat3 worldToCam, vec4 lens, vec3 d, out float ok, out float ax) {
                 vec3 c = worldToCam * d;
                 ok = 0.0; ax = 1.0;
-                if (c.z <= 0.0001) return vec2(0.0);
-                float x = (c.x / c.z) / uPano.z;
-                float y = (c.y / c.z) / uPano.y;
+                if (lens.w < 0.5) return vec2(0.0);
+                float x; float y;
+                if (lens.x < 0.5) {
+                    if (c.z <= 0.0001) return vec2(0.0);
+                    x = c.x / c.z / lens.y;
+                    y = c.y / c.z / lens.y * lens.z;
+                } else {
+                    float a = acos(clamp(c.z / length(c), -1.0, 1.0));
+                    float rxy = length(c.xy);
+                    if (rxy < 0.000001) { x = 0.0; y = 0.0; }
+                    else {
+                        float r = a / lens.y;
+                        x = r * c.x / rxy;
+                        y = r * c.y / rxy * lens.z;
+                    }
+                }
                 if (abs(x) > 1.0 || abs(y) > 1.0) return vec2(0.0);
                 ok = 1.0; ax = abs(x);
                 return vec2((x + 1.0) * 0.5, (y + 1.0) * 0.5);
@@ -1252,12 +1276,12 @@ class OpenGlOverlayAdapter @Inject constructor(
             void main() {
                 vec2 p = vec2(uRect.x + (vOut.x - 0.5) * uRect.z,
                               uRect.y + (vOut.y - 0.5) * uRect.w);
-                float theta = (p.x - 0.5) * uPano.x;
+                float theta = uPano.z + p.x * uPano.x;
                 float yy = (0.5 - p.y) * 2.0 * uPano.y;
                 vec3 d = vec3(sin(theta), yy, cos(theta));
 
-                float okM; float axM; vec2 tM = camUv(uCamMain, d, okM, axM);
-                float okR; float axR; vec2 tR = camUv(uCamRemote, d, okR, axR);
+                float okM; float axM; vec2 tM = camUv(uCamMain, uLensMain, d, okM, axM);
+                float okR; float axR; vec2 tR = camUv(uCamRemote, uLensRemote, d, okR, axR);
                 okR *= uHasRemote;
 
                 // Narrow seam (PanoramaGeometry.seamWeights): in the overlap each pixel comes

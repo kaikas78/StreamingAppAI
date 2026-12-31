@@ -84,6 +84,9 @@ class GrayImage(val width: Int, val height: Int, val px: FloatArray) {
  * 10°. The first version only tried tilt values and never reached it; it accepted
  * a wrong fit, which showed up as double images along the seam.
  *
+ * Works for any lens pair (two phones, fisheye action camera + phone): points are
+ * mapped with [PanoramaGeometry.rayInto] / [PanoramaGeometry.projectInto].
+ *
  * The field of view is NOT fitted. From a narrow overlap it can't be separated from
  * the angle between the phones (a wrong FOV is compensated by the angle and the seam
  * still lines up), so it stays at the camera-metadata or slider value. Finally the
@@ -187,27 +190,27 @@ object SeamCalibrator {
         p: PanoramaParams, mw: Int, mh: Int, rw: Int, rh: Int,
         visit: (Float, Float, Float, Float) -> Unit,
     ) {
-        val mainToWorld = PanoramaGeometry.transpose(PanoramaGeometry.mainWorldToCamera(p))
-        val worldToRemote = PanoramaGeometry.remoteWorldToCamera(p)
-        val th = PanoramaGeometry.tanHalfHfov(p)
-        val tv = PanoramaGeometry.tanHalfVfov(p)
-        val m = mainToWorld; val r = worldToRemote
+        val m = PanoramaGeometry.transpose(PanoramaGeometry.mainWorldToCamera(p))
+        val r = PanoramaGeometry.remoteWorldToCamera(p)
+        val ml = PanoramaGeometry.mainLens(p)
+        val rl = PanoramaGeometry.remoteLens(p)
+        val v = FloatArray(3)
+        val xy = FloatArray(2)
         for (gy in 0 until GRID_Y) {
             val y = -0.9f + 1.8f * gy / (GRID_Y - 1)
             for (gx in 0 until GRID_X) {
                 // Main camera's inner side: its right part when it films the left half.
                 val xr = -0.4f + 1.37f * gx / (GRID_X - 1)
                 val x = if (p.mainIsLeft) xr else -xr
-                val vx = x * th; val vy = y * tv
-                val dx = m[0] * vx + m[1] * vy + m[2]
-                val dy = m[3] * vx + m[4] * vy + m[5]
-                val dz = m[6] * vx + m[7] * vy + m[8]
+                PanoramaGeometry.rayInto(ml, x, y, v)
+                val dx = m[0] * v[0] + m[1] * v[1] + m[2] * v[2]
+                val dy = m[3] * v[0] + m[4] * v[1] + m[5] * v[2]
+                val dz = m[6] * v[0] + m[7] * v[1] + m[8] * v[2]
                 val cx = r[0] * dx + r[1] * dy + r[2] * dz
                 val cy = r[3] * dx + r[4] * dy + r[5] * dz
                 val cz = r[6] * dx + r[7] * dy + r[8] * dz
-                if (cz <= 1e-4f) continue
-                val rx = cx / cz / th
-                val ry = cy / cz / tv
+                if (!PanoramaGeometry.projectInto(rl, cx, cy, cz, xy)) continue
+                val rx = xy[0]; val ry = xy[1]
                 if (abs(rx) >= 0.98f || abs(ry) >= 0.98f) continue
                 visit(
                     (x + 1f) / 2f * mw - 0.5f, (1f - y) / 2f * mh - 0.5f,

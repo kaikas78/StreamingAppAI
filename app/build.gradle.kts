@@ -109,6 +109,10 @@ dependencies {
     // StreamingAppAI: optional YOLO detector for panorama auto-follow
     implementation(libs.litert)
 
+    // StreamingAppAI: action camera live view over WiFi (RTSP)
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.exoplayer.rtsp)
+
     // Unit tests
     testImplementation(libs.junit.jupiter.api)
     testRuntimeOnly(libs.junit.jupiter.engine)

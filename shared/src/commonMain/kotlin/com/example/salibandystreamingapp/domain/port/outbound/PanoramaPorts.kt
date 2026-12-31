@@ -64,6 +64,23 @@ interface RemoteCameraReceiverPort {
     fun localAddresses(): List<String>
 }
 
+/**
+ * Action camera live view over the camera's own WiFi (RTSP or MJPEG), decoded into the
+ * compositor's remote slot. Reconnects until [stop].
+ */
+interface ActionCameraReceiverPort {
+    val state: StateFlow<RemoteCameraState>
+    /** Stream URL in use (found automatically when none was given). */
+    val activeUrl: StateFlow<String?>
+    /** Short status for the operator panel, e.g. "Connect this phone to the camera's WiFi". */
+    val status: StateFlow<String?>
+
+    /** Start receiving into [output]; a blank [url] = find the camera's live view automatically. */
+    fun start(url: String, output: PlatformSurface)
+
+    fun stop()
+}
+
 /** Camera phone side: encodes the camera and pushes it to the main phone, reconnecting automatically. */
 interface RemoteCameraSenderPort {
     val state: StateFlow<RemoteCameraState>

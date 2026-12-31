@@ -7,6 +7,9 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.example.salibandystreamingapp.domain.panorama.ActionCamLink
+import com.example.salibandystreamingapp.domain.panorama.CameraRig
+import com.example.salibandystreamingapp.domain.panorama.CameraSetup
 import com.example.salibandystreamingapp.domain.panorama.FollowTuning
 import com.example.salibandystreamingapp.domain.panorama.PanoramaParams
 import kotlinx.coroutines.flow.first
@@ -36,6 +39,11 @@ class PanoramaSettingsStore @Inject constructor(
         val FOLLOW_SPEED   = floatPreferencesKey("pano_follow_speed")
         val FOLLOW_MIN_W   = floatPreferencesKey("pano_follow_min_width")
         val FOLLOW_LEAD    = floatPreferencesKey("pano_follow_lead")
+        val RIG_SETUP      = stringPreferencesKey("pano_rig_setup")
+        val RIG_LINK       = stringPreferencesKey("pano_rig_link")
+        val RIG_URL        = stringPreferencesKey("pano_rig_action_url")
+        val RIG_ACTION_FOV = floatPreferencesKey("pano_rig_action_hfov")
+        val RIG_FISHEYE    = booleanPreferencesKey("pano_rig_action_fisheye")
     }
 
     suspend fun isEnabled(): Boolean = dataStore.data.first()[Keys.ENABLED] ?: false
@@ -86,6 +94,29 @@ class PanoramaSettingsStore @Inject constructor(
             it[Keys.FOLLOW_SPEED] = t.speed
             it[Keys.FOLLOW_MIN_W] = t.minWidth
             it[Keys.FOLLOW_LEAD] = t.lead
+        }
+    }
+
+    /** Which cameras build the panorama (two phones / action camera / both). */
+    suspend fun getRig(): CameraRig {
+        val p = dataStore.data.first()
+        val d = CameraRig()
+        return CameraRig(
+            setup = p[Keys.RIG_SETUP]?.let { runCatching { CameraSetup.valueOf(it) }.getOrNull() } ?: d.setup,
+            link = p[Keys.RIG_LINK]?.let { runCatching { ActionCamLink.valueOf(it) }.getOrNull() } ?: d.link,
+            actionCamUrl = p[Keys.RIG_URL] ?: d.actionCamUrl,
+            actionCamHfovDeg = p[Keys.RIG_ACTION_FOV] ?: d.actionCamHfovDeg,
+            actionCamFisheye = p[Keys.RIG_FISHEYE] ?: d.actionCamFisheye,
+        )
+    }
+
+    suspend fun saveRig(rig: CameraRig) {
+        dataStore.edit {
+            it[Keys.RIG_SETUP] = rig.setup.name
+            it[Keys.RIG_LINK] = rig.link.name
+            it[Keys.RIG_URL] = rig.actionCamUrl
+            it[Keys.RIG_ACTION_FOV] = rig.actionCamHfovDeg
+            it[Keys.RIG_FISHEYE] = rig.actionCamFisheye
         }
     }
 

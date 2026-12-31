@@ -132,4 +132,69 @@ class PanoramaGeometryTest {
         val (wm, wr) = PanoramaGeometry.seamWeights(PanoramaGeometry.sample(0.5f, 0.5f, params), params, remoteActive = false)
         assertEquals(1f, wm); assertEquals(0f, wr)
     }
+
+    // ── action camera (fisheye) and mixed rigs ─────────────────────────────
+
+    private val actionOnly = PanoramaParams(hfovDeg = 150f, mainLens = LensType.FISHEYE, remoteEnabled = false)
+    private val wifiOnly = PanoramaParams(remoteHfovDeg = 150f, remoteLens = LensType.FISHEYE, mainEnabled = false)
+    private val actionPlusPhone = PanoramaParams(
+        hfovDeg = 150f, mainLens = LensType.FISHEYE, remoteHfovDeg = 70f, yawSeparationDeg = 60f,
+    )
+
+    @Test
+    fun `fisheye projection and ray are inverse`() {
+        val lens = PanoramaGeometry.Lens(150f, LensType.FISHEYE, 16f / 9f)
+        val v = FloatArray(3); val xy = FloatArray(2)
+        for (x in listOf(-0.9f, -0.3f, 0f, 0.4f, 0.95f)) for (y in listOf(-0.9f, 0f, 0.5f, 0.9f)) {
+            PanoramaGeometry.rayInto(lens, x, y, v)
+            assertTrue(PanoramaGeometry.projectInto(lens, v[0], v[1], v[2], xy))
+            assertEquals(x, xy[0], 1e-4f); assertEquals(y, xy[1], 1e-4f)
+        }
+    }
+
+    @Test
+    fun `fisheye sees 70 degrees off axis where a phone cannot`() {
+        val fish = PanoramaGeometry.Lens(150f, LensType.FISHEYE, 16f / 9f)
+        val phone = PanoramaGeometry.Lens(70f, LensType.RECTILINEAR, 16f / 9f)
+        val d = dirAtYaw(70f); val xy = FloatArray(2)
+        assertTrue(PanoramaGeometry.projectInto(fish, d[0], d[1], d[2], xy))
+        assertEquals(70f / 75f, xy[0], 1e-3f)   // equidistant: angle / half-FOV
+        assertTrue(!PanoramaGeometry.projectInto(phone, d[0], d[1], d[2], xy))
+    }
+
+    @Test
+    fun `action camera alone spans its own field of view`() {
+        assertEquals(PanoramaGeometry.rad(150f), PanoramaGeometry.panoramaHfovRad(actionOnly), 1e-4f)
+        val s = PanoramaGeometry.sample(0.5f, 0.5f, actionOnly)
+        assertNotNull(s.main); assertNull(s.remote)
+        assertEquals(0f, s.main!!.x, 1e-3f)
+    }
+
+    @Test
+    fun `wifi action camera alone uses the remote slot only`() {
+        val s = PanoramaGeometry.sample(0.5f, 0.5f, wifiOnly)
+        assertNull(s.main); assertNotNull(s.remote)
+        assertEquals(0f..1f, PanoramaGeometry.coverageWithoutRemote(wifiOnly))
+    }
+
+    @Test
+    fun `crop never shows uncovered corners with fisheye or mixed lenses`() {
+        for (p in listOf(actionOnly, wifiOnly, actionPlusPhone, actionPlusPhone.copy(mainIsLeft = false))) {
+            for (cx in listOf(0f, 0.3f, 0.5f, 0.8f, 1f)) for (w in listOf(0.2f, 0.5f, 1f)) for (cy in listOf(0f, 0.5f, 1f)) {
+                val r = PanoramaGeometry.fitRect(cx, cy, w, p)
+                for (i in 0..10) for (j in 0..6) {
+                    val pu = (r.left + r.widthFraction * i / 10f).coerceIn(0.001f, 0.999f)
+                    val pv = r.top + r.heightFraction * j / 6f
+                    val s = PanoramaGeometry.sample(pu, pv, p)
+                    assertTrue(s.main != null || s.remote != null, "uncovered at $pu,$pv for $p")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a fisheye crop can still zoom out to most of the court`() {
+        val widest = PanoramaGeometry.fitRect(0.5f, 0.5f, 1f, actionOnly)
+        assertTrue(widest.widthFraction > 0.8f, "widest crop ${widest.widthFraction}")
+    }
 }

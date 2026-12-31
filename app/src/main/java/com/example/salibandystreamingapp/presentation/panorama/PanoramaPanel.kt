@@ -25,6 +25,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -43,20 +44,26 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.example.salibandystreamingapp.domain.panorama.ActionCamLink
+import com.example.salibandystreamingapp.domain.panorama.CameraRig
+import com.example.salibandystreamingapp.domain.panorama.CameraSetup
 import com.example.salibandystreamingapp.domain.panorama.DetectionKind
 import com.example.salibandystreamingapp.domain.panorama.PanoramaParams
 import com.example.salibandystreamingapp.domain.panorama.RemoteCameraState
 
 /**
- * Operator panel for two-phone panorama mode, shown on the streaming screen
+ * Operator panel for panorama / AI-camera mode, shown on the streaming screen
  * (phone screen only — never in the stream). Collapsed it's a small "PANO" chip;
- * expanded it shows the on/off switch, connection info, a live mini-map of the
- * whole panorama with the virtual-camera frame (tap to aim), auto-follow, and the
+ * expanded it shows the on/off switch, the camera setup (two phones, action camera,
+ * or action camera + phone; HDMI or WiFi), connection info, a live mini-map of the
+ * whole picture with the virtual-camera frame (tap to aim), auto-follow, and the
  * seam calibration sliders.
  */
 @Composable
@@ -91,8 +98,8 @@ fun PanoramaPanel(
             if (st.active) {
                 Text(st.focusSource?.name ?: "—", color = text.copy(alpha = 0.7f), fontSize = 11.sp)
             }
-            if (st.enabledSetting) {
-                // One-tap fix for a sideways / upside-down second-phone picture.
+            if (st.enabledSetting && st.params.remoteEnabled) {
+                // One-tap fix for a sideways / upside-down second picture.
                 IconButton(onClick = viewModel::rotateRemote90, modifier = Modifier.size(28.dp)) {
                     Icon(Icons.Filled.RotateRight, contentDescription = "Rotate other phone's picture 90°", tint = text)
                 }
@@ -114,7 +121,7 @@ fun PanoramaPanel(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Two-phone panorama", color = text, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                Text("Panorama / AI camera", color = text, fontSize = 13.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f))
                 Switch(checked = st.enabledSetting, onCheckedChange = viewModel::setEnabled)
             }
@@ -126,14 +133,16 @@ fun PanoramaPanel(
                 )
             }
 
-            if (st.enabledSetting) {
+            CameraSetupSection(st, viewModel)
+
+            if (st.enabledSetting && st.params.remoteEnabled) {
                 Button(onClick = viewModel::rotateRemote90) {
                     Icon(Icons.Filled.RotateRight, contentDescription = null)
-                    Text("  Rotate other phone's picture 90°  (now ${st.params.remoteRotationDeg}°)", fontSize = 12.sp)
+                    Text("  Rotate ${remoteName(st.rig)}'s picture 90°  (now ${st.params.remoteRotationDeg}°)", fontSize = 12.sp)
                 }
             }
 
-            if (st.active) {
+            if (st.active && st.activeRig?.isSingleCamera == false) {
                 Button(
                     onClick = viewModel::autoAlign,
                     enabled = !st.aligning && st.remoteState == RemoteCameraState.CONNECTED,
@@ -144,17 +153,38 @@ fun PanoramaPanel(
             }
 
             if (st.active) {
-                val addr = st.localAddresses.joinToString(", ").ifBlank { "no network" }
-                Text("Camera phone connects to: $addr  (port ${st.port})", color = text, fontSize = 11.sp)
-                Text(
-                    "Camera phone: " + when (st.remoteState) {
-                        RemoteCameraState.CONNECTED -> "connected"
-                        RemoteCameraState.WAITING -> "waiting…"
-                        RemoteCameraState.ERROR -> "error (port busy?)"
-                        RemoteCameraState.IDLE -> "off"
-                    },
-                    color = text, fontSize = 11.sp,
-                )
+                when (st.activeRig?.remoteSlot) {
+                    CameraRig.RemoteSlot.CAMERA_PHONE -> {
+                        val addr = st.localAddresses.joinToString(", ").ifBlank { "no network" }
+                        Text("Camera phone connects to: $addr  (port ${st.port})", color = text, fontSize = 11.sp)
+                        Text(
+                            "Camera phone: " + when (st.remoteState) {
+                                RemoteCameraState.CONNECTED -> "connected"
+                                RemoteCameraState.WAITING -> "waiting…"
+                                RemoteCameraState.ERROR -> "error (port busy?)"
+                                RemoteCameraState.IDLE -> "off"
+                            },
+                            color = text, fontSize = 11.sp,
+                        )
+                    }
+                    CameraRig.RemoteSlot.ACTION_CAM_WIFI -> {
+                        Text(
+                            "Action camera (WiFi): " + when (st.remoteState) {
+                                RemoteCameraState.CONNECTED -> "receiving"
+                                RemoteCameraState.WAITING -> "connecting…"
+                                RemoteCameraState.ERROR -> "no picture"
+                                RemoteCameraState.IDLE -> "off"
+                            },
+                            color = text, fontSize = 11.sp,
+                        )
+                        st.actionCamStatus?.let { Text(it, color = text.copy(alpha = 0.8f), fontSize = 11.sp) }
+                    }
+                    else -> Text("Action camera: USB / HDMI capture adapter (the stream's camera)", color = text, fontSize = 11.sp)
+                }
+                if (st.rig != st.activeRig) {
+                    Text("Camera setup changed — stop and restart the stream to switch cameras.",
+                        color = Color(0xFFFFC107), fontSize = 11.sp)
+                }
 
                 MiniMap(st, onTap = viewModel::aimAt)
 
@@ -189,7 +219,7 @@ fun PanoramaPanel(
                 Text("The mini-map appears once the stream is live.", color = text.copy(alpha = 0.7f), fontSize = 11.sp)
             }
 
-            if (st.enabledSetting) Calibration(st.params, viewModel)
+            if (st.enabledSetting && !(st.activeRig ?: st.rig).isSingleCamera) Calibration(st.params, st.activeRig ?: st.rig, viewModel)
         }
     }
 }
@@ -262,25 +292,101 @@ private fun MiniMap(st: PanoramaUiState, onTap: (Float) -> Unit) {
     }
 }
 
+private fun mainName(rig: CameraRig) = when (rig.mainSlot) {
+    CameraRig.MainSlot.USB_CAMERA -> "action camera"
+    else -> "this phone"
+}
+
+private fun remoteName(rig: CameraRig) = when (rig.remoteSlot) {
+    CameraRig.RemoteSlot.ACTION_CAM_WIFI -> "action camera"
+    else -> "other phone"
+}
+
+/** Which cameras: two phones / action camera / action camera + phone, and HDMI or WiFi. */
 @Composable
-private fun Calibration(p: PanoramaParams, vm: PanoramaViewModel) {
+private fun CameraSetupSection(st: PanoramaUiState, vm: PanoramaViewModel) {
+    val text = Color.White
+    val rig = st.rig
+    Text("Cameras", color = text, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        FilterChip(selected = rig.setup == CameraSetup.TWO_PHONES, onClick = { vm.setRig(rig.copy(setup = CameraSetup.TWO_PHONES)) },
+            label = { Text("2 phones", fontSize = 11.sp) })
+        FilterChip(selected = rig.setup == CameraSetup.ACTION_CAM, onClick = { vm.setRig(rig.copy(setup = CameraSetup.ACTION_CAM)) },
+            label = { Text("Action cam", fontSize = 11.sp) })
+        FilterChip(selected = rig.setup == CameraSetup.ACTION_CAM_PLUS_PHONE,
+            onClick = { vm.setRig(rig.copy(setup = CameraSetup.ACTION_CAM_PLUS_PHONE)) },
+            label = { Text("Action cam + phone", fontSize = 11.sp) })
+    }
+    if (rig.setup == CameraSetup.TWO_PHONES) return
+
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Action cam via", color = text, fontSize = 11.sp)
+        FilterChip(selected = rig.link == ActionCamLink.HDMI, onClick = { vm.setRig(rig.copy(link = ActionCamLink.HDMI)) },
+            label = { Text("HDMI (USB adapter)", fontSize = 11.sp) })
+        FilterChip(selected = rig.link == ActionCamLink.WIFI, onClick = { vm.setRig(rig.copy(link = ActionCamLink.WIFI)) },
+            label = { Text("WiFi", fontSize = 11.sp) })
+    }
+    val hint = when {
+        rig.link == ActionCamLink.HDMI && rig.setup == CameraSetup.ACTION_CAM ->
+            "Camera HDMI out → HDMI-to-USB-C capture adapter → this phone. The app uses it as the USB camera."
+        rig.link == ActionCamLink.HDMI ->
+            "Camera HDMI out → capture adapter → this phone; a second phone (Camera phone screen) is the helper camera."
+        rig.setup == CameraSetup.ACTION_CAM ->
+            "Join the action camera's WiFi on this phone (mobile data keeps the stream going). This phone's camera is not shown."
+        else ->
+            "Join the action camera's WiFi on this phone; this phone's own camera is the helper camera. WiFi video lags ~0.5–1 s, so the seam can jitter."
+    }
+    Text(hint, color = text.copy(alpha = 0.75f), fontSize = 11.sp)
+    if (rig.link == ActionCamLink.WIFI) {
+        var url by remember(rig.actionCamUrl) { mutableStateOf(rig.actionCamUrl) }
+        OutlinedTextField(
+            value = url,
+            onValueChange = { url = it },
+            label = { Text("Stream URL (empty = find automatically)", fontSize = 10.sp) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (url != rig.actionCamUrl) {
+            Button(onClick = { vm.setRig(rig.copy(actionCamUrl = url.trim())) }) { Text("Save URL", fontSize = 11.sp) }
+        }
+        st.actionCamUrl?.let { Text("In use: $it", color = text.copy(alpha = 0.75f), fontSize = 10.sp) }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Fisheye picture (camera's distortion correction off)", color = text, fontSize = 11.sp, modifier = Modifier.weight(1f))
+        Switch(checked = rig.actionCamFisheye, onCheckedChange = { vm.setRig(rig.copy(actionCamFisheye = it)) })
+    }
+    LabeledSlider("Action cam field of view (across the width)", rig.actionCamHfovDeg, 90f..180f, "°",
+        { vm.previewRig(rig.copy(actionCamHfovDeg = it)) }, vm::commitRig)
+}
+
+@Composable
+private fun Calibration(p: PanoramaParams, rig: CameraRig, vm: PanoramaViewModel) {
     val text = Color.White
     Spacer(Modifier.size(4.dp))
     Text("Calibration — line up the seam on the mini-map", color = text, fontSize = 12.sp, fontWeight = FontWeight.Bold)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("This phone films", color = text, fontSize = 11.sp)
+        Text("The ${mainName(rig)} films", color = text, fontSize = 11.sp)
         FilterChip(selected = p.mainIsLeft, onClick = { vm.previewParams(p.copy(mainIsLeft = true)); vm.commitParams() },
             label = { Text("left half", fontSize = 11.sp) })
         FilterChip(selected = !p.mainIsLeft, onClick = { vm.previewParams(p.copy(mainIsLeft = false)); vm.commitParams() },
             label = { Text("right half", fontSize = 11.sp) })
     }
-    LabeledSlider("Angle between phones", p.yawSeparationDeg, 0f..120f, "°",
+    LabeledSlider("Angle between cameras", p.yawSeparationDeg, 0f..120f, "°",
         { vm.previewParams(p.copy(yawSeparationDeg = it)) }, vm::commitParams)
-    LabeledSlider("Field of view", p.hfovDeg, 40f..125f, "°",
-        { vm.previewParams(p.copy(hfovDeg = it)) }, vm::commitParams)
-    LabeledSlider("Other phone tilt", p.remotePitchDeg, -10f..10f, "°",
+    if (rig.setup == CameraSetup.TWO_PHONES) {
+        LabeledSlider("Field of view", p.hfovDeg, 40f..125f, "°",
+            { vm.previewParams(p.copy(hfovDeg = it, remoteHfovDeg = it)) }, vm::commitParams)
+    } else {
+        // The action camera's FOV is set in the Cameras section; here only the phone's.
+        val phoneIsMain = rig.mainSlot == CameraRig.MainSlot.PHONE_CAMERA
+        val phoneFov = if (phoneIsMain) p.hfovDeg else p.remoteHfovDeg
+        LabeledSlider("Phone field of view", phoneFov, 40f..125f, "°",
+            { vm.previewParams(if (phoneIsMain) p.copy(hfovDeg = it) else p.copy(remoteHfovDeg = it)) }, vm::commitParams)
+    }
+    LabeledSlider("${remoteName(rig).replaceFirstChar { it.uppercase() }} tilt", p.remotePitchDeg, -10f..10f, "°",
         { vm.previewParams(p.copy(remotePitchDeg = it)) }, vm::commitParams)
-    LabeledSlider("Other phone roll", p.remoteRollDeg, -10f..10f, "°",
+    LabeledSlider("${remoteName(rig).replaceFirstChar { it.uppercase() }} roll", p.remoteRollDeg, -10f..10f, "°",
         { vm.previewParams(p.copy(remoteRollDeg = it)) }, vm::commitParams)
 }
 
